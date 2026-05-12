@@ -606,8 +606,8 @@ def write_report_md(
                 inv_name = os.path.basename(inv_rec.get("path", ""))
                 fol_name = os.path.basename(fol_rec.get("path", ""))
                 type_label = {
-                    "remark": "P1 (remark)",
-                    "date_amount": "P2 (日期+金额)",
+                    "P1 (remark)": "P1 (remark)",
+                    "P2 (date+amount)": "P2 (日期+金额)",
                 }.get(match_type, match_type)
                 lines.append(f"| {inv_date} | {vendor} | {type_label} | `{fol_name}` | `{inv_name}` |")
             lines.append("")

@@ -44,13 +44,6 @@ class TestHotelPairGroup:
         }, path=str(tmp_path / "pdfs" / "fol.pdf"))
 
         matching = do_all_matching([inv, fol])
-        # Simulate Task 8's contract: core.matching already attaches
-        # match_type. For tests running before Task 8 lands, patch it in.
-        # (Assignment, not setdefault — core.matching currently writes the
-        # pre-Task-8 "remark" value, so setdefault would be a no-op.)
-        for pair in matching["hotel"]["matched"]:
-            pair["match_type"] = "P1 (remark)"
-
         agg = build_aggregation(matching, [inv, fol])
 
         out = tmp_path / "expense_data.json"
@@ -101,9 +94,6 @@ class TestRideHailingPairGroup:
         }, path=str(tmp_path / "pdfs" / "didi_trip.pdf"))
 
         matching = do_all_matching([inv, rec])
-        for pair in matching["ridehailing"]["matched"]:
-            pair.setdefault("match_type", "amount")
-
         agg = build_aggregation(matching, [inv, rec])
 
         out = tmp_path / "expense_data.json"
@@ -290,8 +280,6 @@ class TestSummary:
         }, path=str(tmp_path / "pdfs" / "m.pdf"))
         records = [hotel_inv, hotel_fol, meal]
         matching = do_all_matching(records)
-        for pair in matching["hotel"]["matched"]:
-            pair.setdefault("match_type", "P1 (remark)")
         agg = build_aggregation(matching, records)
         out = tmp_path / "expense_data.json"
         write_expense_data_json(
