@@ -84,6 +84,7 @@ from postprocess import (  # noqa: E402
     CATEGORY_ORDER,
 )
 from core.llm_client import LLMAuthError, LLMConfigError  # noqa: E402
+from expense_data_writer import write_expense_data_json  # noqa: E402
 
 
 # v5.3 exit codes
@@ -950,6 +951,24 @@ def _inspect_existing_output_dir(output_dir: str) -> dict:
     return result
 
 
+def _generator_tag() -> str:
+    """Return a string like 'gmail-invoice-downloader@<sha>' for provenance.
+
+    Reads git HEAD if available; falls back to
+    'gmail-invoice-downloader@unknown' so the writer never fails on
+    detached / tarball installs / missing git / busy filesystems.
+    """
+    try:
+        sha = subprocess.check_output(
+            ["git", "-C", SCRIPT_DIR, "rev-parse", "--short", "HEAD"],
+            stderr=subprocess.DEVNULL,
+            timeout=2,
+        ).decode().strip() or "unknown"
+    except Exception:
+        sha = "unknown"
+    return f"gmail-invoice-downloader@{sha}"
+
+
 def _run_postprocess_only(
     *,
     output_dir: str,
@@ -1063,6 +1082,20 @@ def _run_postprocess_only(
     ignored_records = [d for d in valid_records if d.get("category") == "IGNORED"]
     reimbursable_records = [d for d in valid_records if d.get("category") != "IGNORED"]
     aggregation = build_aggregation(matching_result, reimbursable_records)
+
+    # --- Step 9.-1: expense_data.json (machine-readable, schema v1.0) ---
+    expense_data_path = os.path.join(output_dir, "expense_data.json")
+    write_expense_data_json(
+        expense_data_path,
+        matching_result=matching_result,
+        valid_records=reimbursable_records,
+        aggregation=aggregation,
+        data_source="gmail",
+        date_range=(run_start_date or "?", run_end_date or "?"),
+        generator_tag=_generator_tag(),
+        batch_dir=output_dir,
+    )
+    say(f"✅ expense_data.json: {expense_data_path}")
 
     # --- Step 9c: missing.json (computed first so report can render
     #     out_of_range_items[] subsection) ---
@@ -1520,6 +1553,20 @@ def main():
     ignored_records = [d for d in valid_records if d.get("category") == "IGNORED"]
     reimbursable_records = [d for d in valid_records if d.get("category") != "IGNORED"]
     aggregation = build_aggregation(matching_result, reimbursable_records)
+
+    # --- Step 9.-1: expense_data.json (machine-readable, schema v1.0) ---
+    expense_data_path = os.path.join(output_dir, "expense_data.json")
+    write_expense_data_json(
+        expense_data_path,
+        matching_result=matching_result,
+        valid_records=reimbursable_records,
+        aggregation=aggregation,
+        data_source="gmail",
+        date_range=(args.start, args.end),
+        generator_tag=_generator_tag(),
+        batch_dir=output_dir,
+    )
+    say(f"✅ expense_data.json: {expense_data_path}")
 
     # --- Step 9c: write missing.json (first, so report can render
     #     out_of_range_items[] subsection) ---

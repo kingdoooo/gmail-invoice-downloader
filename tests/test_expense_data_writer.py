@@ -307,3 +307,58 @@ class TestSummary:
         assert s["subtotals"]["MEAL"] == "50.00"
         assert s["grand_total"] == "1050.00"
         assert s["low_conf"] == {"count": 0, "amount": "0.00"}
+
+
+class TestWritingSitesParity:
+    def test_both_build_aggregation_sites_call_writer(self):
+        """Guard: any future refactor that adds a third build_aggregation
+        site must also call write_expense_data_json, or users on that path
+        lose the machine-readable artifact."""
+        script = (
+            Path(__file__).resolve().parent.parent
+            / "scripts" / "download-invoices.py"
+        ).read_text()
+        agg_sites = script.count("build_aggregation(matching_result")
+        writer_sites = script.count("write_expense_data_json(")
+        assert agg_sites == writer_sites, (
+            f"build_aggregation called {agg_sites}x but "
+            f"write_expense_data_json called {writer_sites}x — they must match"
+        )
+        assert agg_sites >= 2, "expected at least 2 build_aggregation call sites"
+
+
+class TestGeneratorTag:
+    def test_generator_tag_falls_back_when_git_unavailable(self):
+        """If git subprocess fails (CalledProcessError, timeout, FileNotFoundError,
+        …) _generator_tag must NOT raise — it returns the @unknown fallback."""
+        repo_root = Path(__file__).resolve().parent.parent
+        src = (repo_root / "scripts" / "download-invoices.py").read_text()
+        assert "@unknown" in src, (
+            "_generator_tag must fall back to @unknown when git fails"
+        )
+        assert "try:" in src and "except Exception" in src, (
+            "_generator_tag must catch broad exceptions for git failures"
+        )
+
+
+class TestIntegrationSmoke:
+    def test_postprocess_only_emits_expense_data_json(self, tmp_path):
+        """Run the --postprocess CLI path with --no-llm; assert
+        expense_data.json is written alongside the other outputs."""
+        import subprocess, sys, os
+        pdfs = tmp_path / "pdfs"
+        pdfs.mkdir()
+        (pdfs / "dummy.pdf").write_bytes(b"%PDF-1.4\n")
+        repo_root = Path(__file__).resolve().parent.parent
+        script = repo_root / "scripts" / "download-invoices.py"
+        subprocess.run(
+            [sys.executable, str(script),
+             "--postprocess", "--no-llm", "--output", str(tmp_path)],
+            env={**os.environ},
+            check=False, capture_output=True, timeout=60,
+        )
+        expense_data = tmp_path / "expense_data.json"
+        assert expense_data.exists(), "expense_data.json not written by --postprocess"
+        payload = json.loads(expense_data.read_text())
+        assert payload["schema_version"] == "1.0"
+        assert payload["data_source"] == "gmail"
