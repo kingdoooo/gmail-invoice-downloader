@@ -20,7 +20,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any, Dict, List, Optional, Tuple
 
 SCHEMA_VERSION = "1.0"
@@ -39,7 +39,7 @@ def _to_decimal(val: Any) -> Optional[Decimal]:
         return None
     try:
         return Decimal(str(val))
-    except Exception:
+    except (InvalidOperation, ValueError, TypeError):
         return None
 
 
@@ -109,7 +109,10 @@ def _hotel_groups(
         amount_dec = _to_decimal(inv_ocr.get("transactionAmount"))
         if amount_dec is not None:
             amount_dec = amount_dec.quantize(Decimal("0.01"))
-        remark_flags = _remark_flags(inv_ocr)
+        # Invoice-side and folio-side OCR can independently flag low
+        # confidence. Union with order-preserving dedup so downstream
+        # consumers see every signal once.
+        remark_flags = list(dict.fromkeys(_remark_flags(inv_ocr) + _remark_flags(fol_ocr)))
 
         groups.append({
             "id":           f"h{i+1}",
@@ -124,8 +127,8 @@ def _hotel_groups(
             "primary_pdf":  _rel_pdf(batch_dir, inv_rec.get("path")),
             "paired_pdf":   _rel_pdf(batch_dir, fol_rec.get("path")),
             "paired_kind":  "水单",
-            "ocr_primary":  inv_ocr,
-            "ocr_paired":   fol_ocr,
+            "ocr_primary":  dict(inv_ocr),
+            "ocr_paired":   dict(fol_ocr),
         })
     return groups
 
