@@ -86,3 +86,44 @@ class TestHotelPairGroup:
         assert g["confidence"] == "high"
         assert g["ocr_primary"]["remark"] == "HT-A"
         assert g["ocr_paired"]["confirmationNo"] == "HT-A"
+
+
+class TestRideHailingPairGroup:
+    def test_matched_rh_pair_becomes_one_group(self, tmp_path):
+        inv = _agg_record("RIDEHAILING_INVOICE", {
+            "transactionAmount": 139.80,
+            "transactionDate": "2026-04-05",
+            "vendorName": "滴滴",
+        }, path=str(tmp_path / "pdfs" / "didi_inv.pdf"))
+        rec = _agg_record("RIDEHAILING_RECEIPT", {
+            "totalAmount": 139.80,
+            "transactionDate": "2026-04-05",
+        }, path=str(tmp_path / "pdfs" / "didi_trip.pdf"))
+
+        matching = do_all_matching([inv, rec])
+        for pair in matching["ridehailing"]["matched"]:
+            pair.setdefault("match_type", "amount")
+
+        agg = build_aggregation(matching, [inv, rec])
+
+        out = tmp_path / "expense_data.json"
+        write_expense_data_json(
+            str(out),
+            matching_result=matching,
+            valid_records=[inv, rec],
+            aggregation=agg,
+            data_source="gmail",
+            date_range=("2026-04-01", "2026-05-01"),
+            generator_tag="gmail-invoice-downloader@test",
+            batch_dir=str(tmp_path),
+        )
+        payload = json.loads(out.read_text())
+        rh_groups = [g for g in payload["groups"] if g["category"] == "RIDEHAILING"]
+        assert len(rh_groups) == 1
+        g = rh_groups[0]
+        assert g["amount"] == "139.80"
+        assert g["paired_kind"] == "行程单"
+        assert g["primary_pdf"] == "pdfs/didi_inv.pdf"
+        assert g["paired_pdf"] == "pdfs/didi_trip.pdf"
+        assert g["match_type"] == "amount"
+        assert g["ocr_paired"]["totalAmount"] == 139.80

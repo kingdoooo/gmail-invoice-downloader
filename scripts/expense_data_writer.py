@@ -133,6 +133,57 @@ def _hotel_groups(
     return groups
 
 
+def _ridehailing_groups(
+    matching_result: Dict[str, Any],
+    batch_dir: str,
+) -> List[Dict[str, Any]]:
+    """Build RIDEHAILING category groups from matching_result['ridehailing']['matched'].
+
+    Each pair carries ``match_type = "amount"`` from core.matching. Confidence
+    falls back to an OCR-derived signal when the matcher doesn't set one.
+    """
+    groups: List[Dict[str, Any]] = []
+    rh = matching_result["ridehailing"]
+    for i, pair in enumerate(rh["matched"]):
+        inv = pair["invoice"]
+        rec = pair["receipt"]
+        inv_rec = inv["_record"]
+        rec_rec = rec["_record"]
+        inv_ocr = inv_rec.get("ocr") or {}
+        rec_ocr = rec_rec.get("ocr") or {}
+
+        mt = pair["match_type"]
+        confidence = pair.get("confidence") or (
+            "low" if inv_ocr.get("_amountConfidence") == "low" else "high"
+        )
+
+        amount_dec = _to_decimal(inv_ocr.get("transactionAmount"))
+        if amount_dec is not None:
+            amount_dec = amount_dec.quantize(Decimal("0.01"))
+        # Invoice-side and receipt-side OCR can independently flag low
+        # confidence. Union with order-preserving dedup so downstream
+        # consumers see every signal once.
+        remark_flags = list(dict.fromkeys(_remark_flags(inv_ocr) + _remark_flags(rec_ocr)))
+
+        groups.append({
+            "id":           f"r{i+1}",
+            "category":     "RIDEHAILING",
+            "date":         inv_ocr.get("transactionDate") or inv_rec.get("date"),
+            "amount":       _decimal_to_str(amount_dec),
+            "currency":     inv_ocr.get("currency") or "CNY",
+            "vendor":       inv_ocr.get("vendorName") or inv_rec.get("merchant") or "—",
+            "confidence":   confidence,
+            "match_type":   mt,
+            "remark_flags": remark_flags,
+            "primary_pdf":  _rel_pdf(batch_dir, inv_rec.get("path")),
+            "paired_pdf":   _rel_pdf(batch_dir, rec_rec.get("path")),
+            "paired_kind":  "行程单",
+            "ocr_primary":  dict(inv_ocr),
+            "ocr_paired":   dict(rec_ocr),
+        })
+    return groups
+
+
 def write_expense_data_json(
     path: str,
     *,
@@ -156,8 +207,8 @@ def write_expense_data_json(
         generated_at = datetime.datetime.now().astimezone().isoformat()
 
     groups = _hotel_groups(matching_result, batch_dir)
-    # Ride-hailing, single-document categories, orphans, unparsed, summary:
-    # added in Tasks 3-6.
+    groups.extend(_ridehailing_groups(matching_result, batch_dir))
+    # Single-document categories, orphans, unparsed, summary: added in Tasks 4-6.
     payload: Dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "batch_dir":      batch_dir,
