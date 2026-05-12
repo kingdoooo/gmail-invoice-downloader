@@ -178,3 +178,75 @@ class TestSingleDocGroups:
         train_groups = [g for g in payload["groups"] if g["category"] == "TRAIN"]
         assert len(train_groups) == 1
         assert train_groups[0]["ocr_primary"]["trainNumber"] == "G1234"
+
+
+class TestOrphans:
+    def test_lone_hotel_invoice_goes_to_orphans(self, tmp_path):
+        inv = _agg_record("HOTEL_INVOICE", {
+            "transactionAmount": 300.00,
+            "transactionDate": "2026-05-01",
+            "remark": "ORPHAN",
+            "vendorName": "孤儿酒店",
+        }, path=str(tmp_path / "pdfs" / "orphan.pdf"))
+        matching = do_all_matching([inv])
+        agg = build_aggregation(matching, [inv])
+        out = tmp_path / "expense_data.json"
+        write_expense_data_json(
+            str(out),
+            matching_result=matching, valid_records=[inv], aggregation=agg,
+            data_source="gmail", date_range=("2026-05-01", "2026-06-01"),
+            generator_tag="t", batch_dir=str(tmp_path),
+        )
+        payload = json.loads(out.read_text())
+        assert len(payload["groups"]) == 0
+        assert len(payload["orphans"]) == 1
+        o = payload["orphans"][0]
+        assert o["category"] == "HOTEL_INVOICE"
+        assert o["primary_pdf"] == "pdfs/orphan.pdf"
+        assert o["expected_pair_kind"] == "水单"
+
+    def test_lone_folio_goes_to_orphans(self, tmp_path):
+        fol = _agg_record("HOTEL_FOLIO", {
+            "balance": 500.00,
+            "checkOutDate": "2026-03-20",
+            "confirmationNo": "LONE",
+            "hotelName": "孤儿水单",
+        }, path=str(tmp_path / "pdfs" / "lone_fol.pdf"))
+        matching = do_all_matching([fol])
+        agg = build_aggregation(matching, [fol])
+        out = tmp_path / "expense_data.json"
+        write_expense_data_json(
+            str(out),
+            matching_result=matching, valid_records=[fol], aggregation=agg,
+            data_source="gmail", date_range=("2026-03-01", "2026-04-01"),
+            generator_tag="t", batch_dir=str(tmp_path),
+        )
+        payload = json.loads(out.read_text())
+        assert len(payload["orphans"]) == 1
+        assert payload["orphans"][0]["category"] == "HOTEL_FOLIO"
+        assert payload["orphans"][0]["expected_pair_kind"] == "发票"
+
+
+class TestUnparsed:
+    def test_ocr_failed_goes_to_unparsed(self, tmp_path):
+        rec = {
+            "path":     str(tmp_path / "pdfs" / "garbled.pdf"),
+            "valid":    True,
+            "category": "UNPARSED",
+            "ocr":      None,
+        }
+        matching = do_all_matching([rec])
+        agg = build_aggregation(matching, [rec])
+        out = tmp_path / "expense_data.json"
+        write_expense_data_json(
+            str(out),
+            matching_result=matching, valid_records=[rec], aggregation=agg,
+            data_source="gmail", date_range=("2026-01-01", "2026-02-01"),
+            generator_tag="t", batch_dir=str(tmp_path),
+        )
+        payload = json.loads(out.read_text())
+        assert len(payload["groups"]) == 0
+        assert len(payload["unparsed"]) == 1
+        u = payload["unparsed"][0]
+        assert u["primary_pdf"] == "pdfs/garbled.pdf"
+        assert u["reason"] in ("ocr_failed", "no_ocr")

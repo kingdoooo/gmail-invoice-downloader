@@ -268,6 +268,58 @@ def _single_doc_groups(
     return groups
 
 
+def _orphans(
+    matching_result: Dict[str, Any],
+    batch_dir: str,
+) -> List[Dict[str, Any]]:
+    """Records that *expected* a pair but didn't get one.
+
+    Schema:
+        category:            original category label (HOTEL_INVOICE etc.)
+        expected_pair_kind:  what we were looking for ("水单" / "行程单" / "发票")
+        primary_pdf:         batch-relative path
+        ocr_primary:         full OCR dict (copy so payload can't alias)
+    """
+    out: List[Dict[str, Any]] = []
+    hotel = matching_result["hotel"]
+    rh = matching_result["ridehailing"]
+
+    def _orphan(rec: Dict[str, Any], category: str, expected: str) -> Dict[str, Any]:
+        ocr = rec.get("ocr") or {}
+        return {
+            "category":           category,
+            "expected_pair_kind": expected,
+            "primary_pdf":        _rel_pdf(batch_dir, rec.get("path")),
+            "ocr_primary":        dict(ocr),
+        }
+
+    for inv in hotel["unmatched_invoices"]:
+        out.append(_orphan(inv["_record"], "HOTEL_INVOICE", "水单"))
+    for fol in hotel["unmatched_folios"]:
+        out.append(_orphan(fol["_record"], "HOTEL_FOLIO", "发票"))
+    for inv in rh["unmatched_invoices"]:
+        out.append(_orphan(inv["_record"], "RIDEHAILING_INVOICE", "行程单"))
+    for rec in rh["unmatched_receipts"]:
+        out.append(_orphan(rec["_record"], "RIDEHAILING_RECEIPT", "发票"))
+    return out
+
+
+def _unparsed(
+    matching_result: Dict[str, Any],
+    batch_dir: str,
+) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    for rec in matching_result.get("unparsed", []):
+        reason = "no_ocr" if rec.get("ocr") is None else "ocr_failed"
+        ocr = rec.get("ocr") or {}
+        out.append({
+            "primary_pdf": _rel_pdf(batch_dir, rec.get("path")),
+            "reason":      reason,
+            "ocr_primary": dict(ocr),
+        })
+    return out
+
+
 def write_expense_data_json(
     path: str,
     *,
@@ -302,8 +354,8 @@ def write_expense_data_json(
         "generated_at":   generated_at,
         "generator":      generator_tag,
         "groups":         groups,
-        "orphans":        [],
-        "unparsed":       [],
+        "orphans":        _orphans(matching_result, batch_dir),
+        "unparsed":       _unparsed(matching_result, batch_dir),
         "summary":        {},
     }
 
