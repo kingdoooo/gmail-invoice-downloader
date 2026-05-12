@@ -26,6 +26,158 @@ from typing import Any, Dict, List, Optional, Tuple
 SCHEMA_VERSION = "1.0"
 
 
-def write_expense_data_json(*args, **kwargs) -> None:
-    """Stub — real implementation lands in Task 2."""
-    raise NotImplementedError("scaffolded in Task 1; implemented in Task 2")
+def _decimal_to_str(val: Optional[Decimal]) -> Optional[str]:
+    """Emit Decimal as string. None stays None (serializes to JSON null)."""
+    if val is None:
+        return None
+    return str(val)
+
+
+def _to_decimal(val: Any) -> Optional[Decimal]:
+    """Convert to Decimal via str() bridge. None / "" / unconvertible → None."""
+    if val is None or val == "":
+        return None
+    try:
+        return Decimal(str(val))
+    except Exception:
+        return None
+
+
+def _rel_pdf(batch_dir: str, abs_path: Optional[str]) -> Optional[str]:
+    """Return batch-relative POSIX-style path for PDFs, or None if missing.
+
+    Normalizes Windows separators to forward slashes so the JSON is
+    cross-platform readable (quick-rh may run on any OS).
+    """
+    if not abs_path:
+        return None
+    rel = os.path.relpath(abs_path, batch_dir)
+    return rel.replace(os.sep, "/")
+
+
+def _normalize_iso_date(s: Optional[str]) -> str:
+    """Normalize YYYY/MM/DD → YYYY-MM-DD. Passes ISO through unchanged.
+
+    Non-date strings (like "?") are returned unchanged so the writer stays
+    robust when the caller hasn't filled in a real date yet.
+    """
+    if s is None:
+        return "?"
+    return s.replace("/", "-")
+
+
+def _remark_flags(ocr: Dict[str, Any]) -> List[str]:
+    """Derive the ⚠️ remark flags from an OCR dict.
+
+    Centralized so hotel / ride-hailing / single-doc builders stay in sync
+    when a new confidence signal is added.
+    """
+    flags: List[str] = []
+    if ocr.get("_amountConfidence") == "low":
+        flags.append("⚠️金额可疑")
+    if ocr.get("_dateConfidence") == "low":
+        flags.append("⚠️日期异常")
+    if ocr.get("_vendorNameInvalid"):
+        flags.append("⚠️销售方未识别")
+    return flags
+
+
+def _hotel_groups(
+    matching_result: Dict[str, Any],
+    batch_dir: str,
+) -> List[Dict[str, Any]]:
+    """Build HOTEL category groups from matching_result['hotel']['matched'].
+
+    Each pair is expected to carry ``match_type`` and ``confidence``
+    (Task 8 attaches these in core.matching; P3 tier sets confidence="low").
+    """
+    groups: List[Dict[str, Any]] = []
+    hotel = matching_result["hotel"]
+    for i, pair in enumerate(hotel["matched"]):
+        inv = pair["invoice"]
+        fol = pair["folio"]
+        inv_rec = inv["_record"]
+        fol_rec = fol["_record"]
+        inv_ocr = inv_rec.get("ocr") or {}
+        fol_ocr = fol_rec.get("ocr") or {}
+
+        # Task 8 contract: pair["match_type"] is always populated by
+        # core.matching. Fail fast if missing so we don't silently lie.
+        mt = pair["match_type"]
+        confidence = pair.get("confidence") or "high"
+
+        amount_dec = _to_decimal(inv_ocr.get("transactionAmount"))
+        if amount_dec is not None:
+            amount_dec = amount_dec.quantize(Decimal("0.01"))
+        remark_flags = _remark_flags(inv_ocr)
+
+        groups.append({
+            "id":           f"h{i+1}",
+            "category":     "HOTEL",
+            "date":         fol_ocr.get("checkOutDate") or fol_ocr.get("departureDate"),
+            "amount":       _decimal_to_str(amount_dec),
+            "currency":     inv_ocr.get("currency") or "CNY",
+            "vendor":       inv_ocr.get("vendorName") or inv_rec.get("merchant") or "—",
+            "confidence":   confidence,
+            "match_type":   mt,
+            "remark_flags": remark_flags,
+            "primary_pdf":  _rel_pdf(batch_dir, inv_rec.get("path")),
+            "paired_pdf":   _rel_pdf(batch_dir, fol_rec.get("path")),
+            "paired_kind":  "水单",
+            "ocr_primary":  inv_ocr,
+            "ocr_paired":   fol_ocr,
+        })
+    return groups
+
+
+def write_expense_data_json(
+    path: str,
+    *,
+    matching_result: Dict[str, Any],
+    valid_records: List[Dict[str, Any]],
+    aggregation: Dict[str, Any],
+    data_source: str,
+    date_range: Tuple[str, str],
+    generator_tag: str,
+    batch_dir: str,
+    generated_at: Optional[str] = None,
+) -> None:
+    """Write a schema v1.0 expense_data.json to ``path``.
+
+    All arguments are keyword-only to preserve call-site readability at
+    the two wiring points in download-invoices.py. Atomic write via
+    tempfile.mkstemp → os.replace in the target directory (same FS).
+    """
+    import datetime
+    if generated_at is None:
+        generated_at = datetime.datetime.now().astimezone().isoformat()
+
+    groups = _hotel_groups(matching_result, batch_dir)
+    # Ride-hailing, single-document categories, orphans, unparsed, summary:
+    # added in Tasks 3-6.
+    payload: Dict[str, Any] = {
+        "schema_version": SCHEMA_VERSION,
+        "batch_dir":      batch_dir,
+        "data_source":    data_source,
+        "date_range":     [_normalize_iso_date(date_range[0]), _normalize_iso_date(date_range[1])],
+        "generated_at":   generated_at,
+        "generator":      generator_tag,
+        "groups":         groups,
+        "orphans":        [],
+        "unparsed":       [],
+        "summary":        {},
+    }
+
+    out_dir = os.path.dirname(os.path.abspath(path)) or "."
+    os.makedirs(out_dir, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".expense_data_", suffix=".tmp", dir=out_dir)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
