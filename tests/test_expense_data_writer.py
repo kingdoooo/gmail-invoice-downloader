@@ -350,3 +350,22 @@ class TestIntegrationSmoke:
         payload = json.loads(expense_data.read_text())
         assert payload["schema_version"] == "1.0"
         assert payload["data_source"] == "gmail"
+
+
+class TestMatchingSummaryLine:
+    def test_match_summary_line_in_postprocess_output(self, tmp_path):
+        """One summary line like 'Match: hotel 0 pairs, ride-hailing 0
+        pairs, 0 unpaired' must print on the postprocess path after the
+        noisy per-comparison prints were removed in Task 8."""
+        import subprocess, sys, os
+        (tmp_path / "pdfs").mkdir()
+        repo_root = Path(__file__).resolve().parent.parent
+        script = repo_root / "scripts" / "download-invoices.py"
+        result = subprocess.run(
+            [sys.executable, str(script),
+             "--postprocess", "--no-llm", "--output", str(tmp_path)],
+            env={**os.environ},
+            capture_output=True, text=True, timeout=60, check=False,
+        )
+        combined = result.stdout + result.stderr
+        assert "Match:" in combined, f"no Match summary line in output:\n{combined}"

@@ -1071,6 +1071,17 @@ def _run_postprocess_only(
     # --- Step 8: matching ---
     say("\n--- Step 8: matching ---")
     matching_result = do_all_matching(records)
+    hotel_m = matching_result["hotel"]
+    rh_m = matching_result["ridehailing"]
+    unpaired = (
+        len(hotel_m["unmatched_invoices"]) + len(hotel_m["unmatched_folios"])
+        + len(rh_m["unmatched_invoices"]) + len(rh_m["unmatched_receipts"])
+    )
+    say(
+        f"  Match: hotel {len(hotel_m['matched'])} pairs, "
+        f"ride-hailing {len(rh_m['matched'])} pairs, "
+        f"{unpaired} unpaired"
+    )
 
     # --- Step 8.5: aggregation ---
     dedup_removed_ids = {id(r) for r in matching_result.get("dedup_removed", [])}
@@ -1527,9 +1538,12 @@ def main():
     rh_matched = len(matching_result["ridehailing"]["matched"])
     rh_unmatched_inv = len(matching_result["ridehailing"]["unmatched_invoices"])
     rh_unmatched_rec = len(matching_result["ridehailing"]["unmatched_receipts"])
-    say(f"  hotel: {hotel_matched} matched, {hotel_unmatched_inv} invoices + {hotel_unmatched_fol} folios unmatched")
-    say(f"  ridehailing: {rh_matched} matched, {rh_unmatched_inv} invoices + {rh_unmatched_rec} receipts unmatched")
-    say(f"  done in {time.time()-t0:.1f}s")
+    unpaired = hotel_unmatched_inv + hotel_unmatched_fol + rh_unmatched_inv + rh_unmatched_rec
+    say(
+        f"  Match: hotel {hotel_matched} pairs, "
+        f"ride-hailing {rh_matched} pairs, "
+        f"{unpaired} unpaired (in {time.time()-t0:.1f}s)"
+    )
 
     # --- Persist state before writing user-facing artifacts ---
     if not args.supplemental:
