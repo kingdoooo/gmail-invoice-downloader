@@ -214,7 +214,6 @@ def match_ride_hailing_pairs(
     for invoice in invoices:
         invoice_amount = invoice.get('transactionAmount')
         invoice_number = extract_file_number(invoice.get('s3Key'))
-        print(f"[RH Match] Processing invoice: amount={invoice_amount}, s3Key={invoice.get('s3Key')}")
 
         # Find all receipts with matching amount
         candidates = []
@@ -223,13 +222,10 @@ def match_ride_hailing_pairs(
                 continue
 
             receipt_amount = receipt.get('totalAmount')
-            print(f"[RH Match]   Comparing with receipt #{i}: totalAmount={receipt_amount}, transactionAmount={receipt.get('transactionAmount')}, s3Key={receipt.get('s3Key')}")
             if is_amount_match(invoice_amount, receipt_amount):
                 candidates.append((i, receipt, receipt_numbers[i]))
-                print(f"[RH Match]   -> MATCH FOUND!")
 
         if not candidates:
-            print(f"[RH Match]   -> No candidates found, adding to unmatched")
             unmatched_invoices.append(invoice)
             continue
 
@@ -294,7 +290,6 @@ def match_hotel_pairs(
         invoice_amount = invoice.get('transactionAmount')
         invoice_date = invoice.get('transactionDate')
         invoice_remark = invoice.get('remark')
-        print(f"[Hotel Match] Processing invoice: amount={invoice_amount}, date={invoice_date}, remark={invoice_remark}, s3Key={invoice.get('s3Key')}")
 
         best_match = None
         best_match_idx = None
@@ -314,22 +309,19 @@ def match_hotel_pairs(
             )
             folio_confirmation = folio.get('confirmationNo')
             folio_internal_codes = folio.get('internalCodes', []) or []
-            print(f"[Hotel Match]   Comparing with folio #{i}: amount={folio_amount}, checkOut={folio_checkout}, confirmNo={folio_confirmation}, s3Key={folio.get('s3Key')}")
 
             # P1: Remark match (highest priority)
             if invoice_remark:
                 if invoice_remark == folio_confirmation:
                     best_match = folio
                     best_match_idx = i
-                    best_match_type = 'remark'
-                    print(f"[Hotel Match]   -> P1 MATCH: remark={invoice_remark} matches confirmationNo")
+                    best_match_type = 'P1 (remark)'
                     break  # P1 is highest priority, stop searching
 
                 if folio_internal_codes and invoice_remark in folio_internal_codes:
                     best_match = folio
                     best_match_idx = i
-                    best_match_type = 'remark'
-                    print(f"[Hotel Match]   -> P1 MATCH: remark={invoice_remark} found in internalCodes")
+                    best_match_type = 'P1 (remark)'
                     break
 
             # P2: Date + amount match (simplified)
@@ -337,8 +329,7 @@ def match_hotel_pairs(
                 if is_amount_match(invoice_amount, folio_amount):
                     best_match = folio
                     best_match_idx = i
-                    best_match_type = 'date_amount'
-                    print(f"[Hotel Match]   -> P2 MATCH: date={invoice_date} and amount={invoice_amount}")
+                    best_match_type = 'P2 (date+amount)'
                     # Don't break - continue looking for P1
 
         if best_match:
@@ -348,10 +339,8 @@ def match_hotel_pairs(
                 'match_type': best_match_type
             })
             used_folio_indices.add(best_match_idx)
-            print(f"[Hotel Match]   -> Final match: type={best_match_type}, folio_s3Key={best_match.get('s3Key')}")
         else:
             unmatched_invoices.append(invoice)
-            print(f"[Hotel Match]   -> No match found, adding to unmatched")
 
     # Collect unmatched folios
     unmatched_folios = [

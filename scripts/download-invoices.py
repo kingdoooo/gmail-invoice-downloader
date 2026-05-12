@@ -84,6 +84,7 @@ from postprocess import (  # noqa: E402
     CATEGORY_ORDER,
 )
 from core.llm_client import LLMAuthError, LLMConfigError  # noqa: E402
+from expense_data_writer import write_expense_data_json  # noqa: E402
 
 
 # v5.3 exit codes
@@ -605,8 +606,8 @@ def write_report_md(
                 inv_name = os.path.basename(inv_rec.get("path", ""))
                 fol_name = os.path.basename(fol_rec.get("path", ""))
                 type_label = {
-                    "remark": "P1 (remark)",
-                    "date_amount": "P2 (日期+金额)",
+                    "P1 (remark)": "P1 (remark)",
+                    "P2 (date+amount)": "P2 (日期+金额)",
                 }.get(match_type, match_type)
                 lines.append(f"| {inv_date} | {vendor} | {type_label} | `{fol_name}` | `{inv_name}` |")
             lines.append("")
@@ -950,6 +951,24 @@ def _inspect_existing_output_dir(output_dir: str) -> dict:
     return result
 
 
+def _generator_tag() -> str:
+    """Return a string like 'gmail-invoice-downloader@<sha>' for provenance.
+
+    Reads git HEAD if available; falls back to
+    'gmail-invoice-downloader@unknown' so the writer never fails on
+    detached / tarball installs / missing git / busy filesystems.
+    """
+    try:
+        sha = subprocess.check_output(
+            ["git", "-C", SCRIPT_DIR, "rev-parse", "--short", "HEAD"],
+            stderr=subprocess.DEVNULL,
+            timeout=2,
+        ).decode().strip() or "unknown"
+    except Exception:
+        sha = "unknown"
+    return f"gmail-invoice-downloader@{sha}"
+
+
 def _run_postprocess_only(
     *,
     output_dir: str,
@@ -982,17 +1001,20 @@ def _run_postprocess_only(
     import atexit as _atexit
     _atexit.register(lambda f=log: (f.flush(), f.close()) if not f.closed else None)
 
-    def say(msg):
-        print(msg)
+    def say(msg, *, stdout=True):
+        if stdout:
+            print(msg)
         print(msg, file=log, flush=True)
 
     iteration = _previous_iteration(output_dir) + 1
     say("=" * 70)
     say(f"Gmail Invoice Downloader — POSTPROCESS-ONLY iteration={iteration}")
-    say(f"Run started @ {datetime.datetime.now(CST).strftime('%Y-%m-%d %H:%M:%S')} CST")
+    say(f"Run started @ {datetime.datetime.now(CST).strftime('%Y-%m-%d %H:%M:%S')} CST",
+        stdout=False)
     say("=" * 70)
     say(f"LLM provider: {os.environ.get('LLM_PROVIDER', 'bedrock')}"
-        + (" [disabled]" if not use_llm else ""))
+        + (" [disabled]" if not use_llm else ""),
+        stdout=False)
 
     # Build synthetic records from pdfs/ — Step 6 forward works off `path`
     # + `valid` + optional `internal_date`.
@@ -1015,7 +1037,7 @@ def _run_postprocess_only(
 
     # --- Step 6: OCR ---
     if use_llm and records:
-        say("\n--- Step 6: LLM OCR + classify + plausibility ---")
+        say("\n--- Step 6: LLM OCR + classify + plausibility ---", stdout=False)
         t0 = time.time()
         try:
             # max_workers intentionally omitted — reads LLM_OCR_CONCURRENCY env
@@ -1030,10 +1052,12 @@ def _run_postprocess_only(
             print(f"\nREMEDIATION: {e}", file=sys.stderr)
             log.close()
             return EXIT_LLM_CONFIG
-        say(f"  OCR done for {len(analyses)} files in {time.time()-t0:.1f}s")
+        say(f"  OCR done for {len(analyses)} files in {time.time()-t0:.1f}s",
+            stdout=False)
+        say(f"✓ OCR: {len(analyses)}/{len(records)}")
 
         # --- Step 7: rename by OCR ---
-        say("\n--- Step 7: rename files by OCR ---")
+        say("\n--- Step 7: rename files by OCR ---", stdout=False)
         renamed = 0
         for rec in records:
             analysis = analyses.get(rec.get("path")) or {}
@@ -1042,16 +1066,27 @@ def _run_postprocess_only(
             new_name = os.path.basename(rec.get("path", ""))
             if new_name != old_name:
                 renamed += 1
-        say(f"  renamed {renamed}/{len(records)} files")
+        say(f"  renamed {renamed}/{len(records)} files", stdout=False)
     else:
-        say("\n--- Step 6+7: skipped (LLM disabled or no PDFs) ---")
+        say("\n--- Step 6+7: skipped (LLM disabled or no PDFs) ---", stdout=False)
         for rec in records:
             rec["category"] = "UNPARSED"
             rec["ocr"] = None
 
     # --- Step 8: matching ---
-    say("\n--- Step 8: matching ---")
+    say("\n--- Step 8: matching ---", stdout=False)
     matching_result = do_all_matching(records)
+    hotel_m = matching_result["hotel"]
+    rh_m = matching_result["ridehailing"]
+    unpaired = (
+        len(hotel_m["unmatched_invoices"]) + len(hotel_m["unmatched_folios"])
+        + len(rh_m["unmatched_invoices"]) + len(rh_m["unmatched_receipts"])
+    )
+    say(
+        f"✓ Match: hotel {len(hotel_m['matched'])} pairs, "
+        f"ride-hailing {len(rh_m['matched'])} pairs, "
+        f"{unpaired} unpaired"
+    )
 
     # --- Step 8.5: aggregation ---
     dedup_removed_ids = {id(r) for r in matching_result.get("dedup_removed", [])}
@@ -1063,6 +1098,20 @@ def _run_postprocess_only(
     ignored_records = [d for d in valid_records if d.get("category") == "IGNORED"]
     reimbursable_records = [d for d in valid_records if d.get("category") != "IGNORED"]
     aggregation = build_aggregation(matching_result, reimbursable_records)
+
+    # --- Step 9.-1: expense_data.json (machine-readable, schema v1.0) ---
+    expense_data_path = os.path.join(output_dir, "expense_data.json")
+    write_expense_data_json(
+        expense_data_path,
+        matching_result=matching_result,
+        valid_records=reimbursable_records,
+        aggregation=aggregation,
+        data_source="gmail",
+        date_range=(run_start_date or "?", run_end_date or "?"),
+        generator_tag=_generator_tag(),
+        batch_dir=output_dir,
+    )
+    say(f"✅ expense_data.json: {expense_data_path}", stdout=False)
 
     # --- Step 9c: missing.json (computed first so report can render
     #     out_of_range_items[] subsection) ---
@@ -1095,16 +1144,21 @@ def _run_postprocess_only(
         out_of_range_items=missing_payload.get("out_of_range_items", []),
         ignored_records=ignored_records,
     )
-    say(f"\n✅ Report:   {report_path}")
+    say(f"\n✅ Report:   {report_path}", stdout=False)
 
     # --- Step 9b: 发票汇总.csv ---
     csv_path = os.path.join(output_dir, "发票汇总.csv")
     n_csv = write_summary_csv(csv_path, aggregation)
-    say(f"✅ CSV:      {csv_path}  ({n_csv} rows)")
+    say(f"✅ CSV:      {csv_path}  ({n_csv} rows)", stdout=False)
     say(f"✅ missing.json: {missing_path}  "
         f"(status={missing_payload['status']}, "
         f"next={missing_payload['recommended_next_action']}, "
-        f"items={len(missing_payload['items'])})")
+        f"items={len(missing_payload['items'])})",
+        stdout=False)
+
+    # Single stdout progress line covering all three writers (expense_data +
+    # csv + md). Detailed per-artifact paths still land in run.log above.
+    say("✓ Write: expense_data.json, 发票汇总.csv, 下载报告.md")
 
     # --- Step 10: zip ---
     # v5.7.1: same whitelist + leftover-info pattern as main(). In postprocess-
@@ -1115,12 +1169,13 @@ def _run_postprocess_only(
     if leftover_count > 0:
         say(
             f"ℹ️  跨批次残留：pdfs/ 目录里有 {leftover_count} 份 PDF 未出现在本次 run "
-            f"的记录里，未打包进本次 zip（仍保留在磁盘上供审计）。"
+            f"的记录里，未打包进本次 zip（仍保留在磁盘上供审计）。",
+            stdout=False,
         )
     zip_path = None
     try:
         zip_path = zip_output(output_dir, include_pdf_paths=this_run_paths)
-        say(f"✅ Zip:      {zip_path}")
+        say(f"✅ Zip:      {zip_path}", stdout=False)
     except RuntimeError as e:
         say(f"⚠️  zip skipped: {e}")
 
@@ -1294,8 +1349,9 @@ def main():
     import atexit as _atexit
     _atexit.register(lambda f=log: (f.flush(), f.close()) if not f.closed else None)
 
-    def say(msg):
-        print(msg)
+    def say(msg, *, stdout=True):
+        if stdout:
+            print(msg)
         print(msg, file=log, flush=True)
 
     # Determine iteration number
@@ -1309,11 +1365,13 @@ def main():
     say("=" * 70)
     mode = "SUPPLEMENTAL" if args.supplemental else "INITIAL"
     say(f"Gmail Invoice Downloader — {mode} iteration={iteration}")
-    say(f"Run started @ {datetime.datetime.now(CST).strftime('%Y-%m-%d %H:%M:%S')} CST")
+    say(f"Run started @ {datetime.datetime.now(CST).strftime('%Y-%m-%d %H:%M:%S')} CST",
+        stdout=False)
     say("=" * 70)
-    say(f"Date range: {args.start} → {args.end}")
+    say(f"Date range: {args.start} → {args.end}", stdout=False)
     say(f"LLM provider: {os.environ.get('LLM_PROVIDER', 'bedrock')}"
-        + (" [disabled]" if not use_llm else ""))
+        + (" [disabled]" if not use_llm else ""),
+        stdout=False)
 
     # --- v5.7.2 output-dir preflight ---
     # Warn — but do not block — when INITIAL run reuses a dir that already
@@ -1342,13 +1400,14 @@ def main():
     exclusions = load_exclusions(SKILL_DIR)
     if args.query:
         query = f"after:{args.start} before:{args.end} ({args.query})"
-        say(f"Custom query: {args.query}")
+        say(f"Custom query: {args.query}", stdout=False)
     else:
         query = build_query(args.start, args.end, exclusions)
-        say(f"Exclusions: {len(exclusions)} rules (from learned_exclusions.json)")
+        say(f"Exclusions: {len(exclusions)} rules (from learned_exclusions.json)",
+            stdout=False)
 
     # --- Step 2: Search ---
-    say("\n--- Step 2: Gmail search ---")
+    say("\n--- Step 2: Gmail search ---", stdout=False)
     t0 = time.time()
     try:
         client = GmailClient(args.creds, args.token)
@@ -1370,10 +1429,11 @@ def main():
         )
         log.close()
         sys.exit(EXIT_AUTH)
-    say(f"  {len(msg_refs)} messages matched in {time.time()-t0:.1f}s")
+    say(f"  {len(msg_refs)} messages matched in {time.time()-t0:.1f}s", stdout=False)
+    say(f"✓ Gmail search: {len(msg_refs)} messages")
 
     # --- Step 3: Classify ---
-    say("\n--- Step 3: Fetch + classify ---")
+    say("\n--- Step 3: Fetch + classify ---", stdout=False)
     t0 = time.time()
     classified = []
     for i, ref in enumerate(msg_refs):
@@ -1384,10 +1444,10 @@ def main():
             c["internal_date"] = msg.get("internalDate")
             classified.append(c)
             if (i + 1) % 10 == 0:
-                say(f"  {i+1}/{len(msg_refs)}")
+                say(f"  {i+1}/{len(msg_refs)}", stdout=False)
         except Exception as e:
-            say(f"  ⚠️ classify fail for {ref['id']}: {e}")
-    say(f"  classified {len(classified)} in {time.time()-t0:.1f}s")
+            say(f"  ⚠️ classify fail for {ref['id']}: {e}", stdout=False)
+    say(f"  classified {len(classified)} in {time.time()-t0:.1f}s", stdout=False)
 
     with open(os.path.join(output_dir, "step3_classified.json"), "w") as f:
         json.dump(
@@ -1397,11 +1457,11 @@ def main():
 
     by_method = Counter(c["method"] for c in classified)
     by_type = Counter(c["doc_type"] for c in classified)
-    say(f"  by method: {dict(by_method)}")
-    say(f"  by doc_type: {dict(by_type)}")
+    say(f"  by method: {dict(by_method)}", stdout=False)
+    say(f"  by doc_type: {dict(by_type)}", stdout=False)
 
     # --- Steps 4-5: Download + validate ---
-    say("\n--- Steps 4-5: Download + validate ---")
+    say("\n--- Steps 4-5: Download + validate ---", stdout=False)
     t0 = time.time()
     downloaded, failed, skipped = [], [], []
     for i, c in enumerate(classified):
@@ -1429,13 +1489,15 @@ def main():
             failed.extend(fl)
         except Exception as e:
             failed.append({"subject": c.get("subject"), "reason": str(e), "method": method})
-            say(f"  ❌ exception on {c.get('subject','')[:50]}: {e}")
-    say(f"  downloaded {len(downloaded)} / failed {len(failed)} / skipped {len(skipped)} in {time.time()-t0:.1f}s")
+            say(f"  ❌ exception on {c.get('subject','')[:50]}: {e}", stdout=False)
+    say(f"  downloaded {len(downloaded)} / failed {len(failed)} / skipped {len(skipped)} in {time.time()-t0:.1f}s",
+        stdout=False)
+    say(f"✓ Download: {len(downloaded)} PDFs ({len(failed)} failed, {len(skipped)} skipped)")
 
     # --- Step 6: LLM OCR + classify + plausibility ---
     step4_path = os.path.join(output_dir, "step4_downloaded.json")
     if use_llm:
-        say("\n--- Step 6: LLM OCR + classify + plausibility ---")
+        say("\n--- Step 6: LLM OCR + classify + plausibility ---", stdout=False)
         t0 = time.time()
         try:
             # max_workers intentionally omitted — reads LLM_OCR_CONCURRENCY env
@@ -1450,10 +1512,12 @@ def main():
             print(f"\nREMEDIATION: {e}", file=sys.stderr)
             log.close()
             sys.exit(EXIT_LLM_CONFIG)
-        say(f"  OCR done for {len(analyses)} files in {time.time()-t0:.1f}s")
+        say(f"  OCR done for {len(analyses)} files in {time.time()-t0:.1f}s",
+            stdout=False)
+        say(f"✓ OCR: {len(analyses)}/{len(downloaded)}")
 
         # --- Step 7: rename by OCR ---
-        say("\n--- Step 7: rename files by OCR ---")
+        say("\n--- Step 7: rename files by OCR ---", stdout=False)
         renamed = 0
         for rec in downloaded:
             if not rec.get("valid"):
@@ -1464,9 +1528,9 @@ def main():
             new_name = os.path.basename(rec.get("path", ""))
             if new_name != old_name:
                 renamed += 1
-        say(f"  renamed {renamed}/{len(downloaded)} files")
+        say(f"  renamed {renamed}/{len(downloaded)} files", stdout=False)
     else:
-        say("\n--- Step 6+7: skipped (LLM disabled) ---")
+        say("\n--- Step 6+7: skipped (LLM disabled) ---", stdout=False)
         # Tag every record as UNPARSED so matching/CSV handles it consistently
         for rec in downloaded:
             if rec.get("valid"):
@@ -1475,17 +1539,19 @@ def main():
 
     # --- Merge supplemental if requested (BEFORE matching/reporting) ---
     if args.supplemental and os.path.exists(step4_path):
-        say("\n--- Supplemental merge ---")
+        say("\n--- Supplemental merge ---", stdout=False)
         before = len(downloaded)
         merged = merge_supplemental_downloads(step4_path, downloaded)
-        say(f"  merged {before} fresh → {len(merged)} total in step4_downloaded.json")
+        say(f"  merged {before} fresh → {len(merged)} total in step4_downloaded.json",
+            stdout=False)
         downloaded_all = merged
     else:
         # Initial run: step4 is just this run's downloaded
         downloaded_all = downloaded
 
     # --- Step 8: matching ---
-    say("\n--- Step 8: matching (P1 remark / P2 date+amount / P3 date-only) ---")
+    say("\n--- Step 8: matching (P1 remark / P2 date+amount / P3 date-only) ---",
+        stdout=False)
     t0 = time.time()
     matching_result = do_all_matching(downloaded_all)
     hotel_matched = len(matching_result["hotel"]["matched"])
@@ -1494,9 +1560,12 @@ def main():
     rh_matched = len(matching_result["ridehailing"]["matched"])
     rh_unmatched_inv = len(matching_result["ridehailing"]["unmatched_invoices"])
     rh_unmatched_rec = len(matching_result["ridehailing"]["unmatched_receipts"])
-    say(f"  hotel: {hotel_matched} matched, {hotel_unmatched_inv} invoices + {hotel_unmatched_fol} folios unmatched")
-    say(f"  ridehailing: {rh_matched} matched, {rh_unmatched_inv} invoices + {rh_unmatched_rec} receipts unmatched")
-    say(f"  done in {time.time()-t0:.1f}s")
+    unpaired = hotel_unmatched_inv + hotel_unmatched_fol + rh_unmatched_inv + rh_unmatched_rec
+    say(
+        f"✓ Match: hotel {hotel_matched} pairs, "
+        f"ride-hailing {rh_matched} pairs, "
+        f"{unpaired} unpaired (in {time.time()-t0:.1f}s)"
+    )
 
     # --- Persist state before writing user-facing artifacts ---
     if not args.supplemental:
@@ -1520,6 +1589,20 @@ def main():
     ignored_records = [d for d in valid_records if d.get("category") == "IGNORED"]
     reimbursable_records = [d for d in valid_records if d.get("category") != "IGNORED"]
     aggregation = build_aggregation(matching_result, reimbursable_records)
+
+    # --- Step 9.-1: expense_data.json (machine-readable, schema v1.0) ---
+    expense_data_path = os.path.join(output_dir, "expense_data.json")
+    write_expense_data_json(
+        expense_data_path,
+        matching_result=matching_result,
+        valid_records=reimbursable_records,
+        aggregation=aggregation,
+        data_source="gmail",
+        date_range=(args.start, args.end),
+        generator_tag=_generator_tag(),
+        batch_dir=output_dir,
+    )
+    say(f"✅ expense_data.json: {expense_data_path}", stdout=False)
 
     # --- Step 9c: write missing.json (first, so report can render
     #     out_of_range_items[] subsection) ---
@@ -1550,15 +1633,20 @@ def main():
         out_of_range_items=missing_payload.get("out_of_range_items", []),
         ignored_records=ignored_records,
     )
-    say(f"\n✅ Report:   {report_path}")
+    say(f"\n✅ Report:   {report_path}", stdout=False)
 
     # --- Step 9b: write 发票汇总.csv ---
     csv_path = os.path.join(output_dir, "发票汇总.csv")
     n_csv = write_summary_csv(csv_path, aggregation)
-    say(f"✅ CSV:      {csv_path}  ({n_csv} rows)")
+    say(f"✅ CSV:      {csv_path}  ({n_csv} rows)", stdout=False)
     say(f"✅ missing.json: {missing_path}  "
         f"(status={missing_payload['status']}, next={missing_payload['recommended_next_action']}, "
-        f"items={len(missing_payload['items'])})")
+        f"items={len(missing_payload['items'])})",
+        stdout=False)
+
+    # Single stdout progress line covering all three writers (expense_data +
+    # csv + md). Detailed per-artifact paths still land in run.log above.
+    say("✓ Write: expense_data.json, 发票汇总.csv, 下载报告.md")
 
     # --- Step 10: zip the output dir (DEC-6: degrade to None on failure) ---
     # v5.7.1: pass include_pdf_paths so cross-batch leftovers in pdfs_dir
@@ -1570,16 +1658,18 @@ def main():
         say(
             f"ℹ️  跨批次残留：pdfs/ 目录里有 {leftover_count} 份 PDF 来自之前的批次，"
             f"未打包进本次 zip（仍保留在磁盘上供审计）。"
-            f"如需清理：rm {pdfs_dir}/*.pdf 后重跑。"
+            f"如需清理：rm {pdfs_dir}/*.pdf 后重跑。",
+            stdout=False,
         )
     zip_path = None
     try:
         zip_path = zip_output(output_dir, include_pdf_paths=this_run_paths)
-        say(f"✅ Zip:      {zip_path}")
+        say(f"✅ Zip:      {zip_path}", stdout=False)
     except RuntimeError as e:
         say(f"⚠️  zip skipped: {e}")
 
-    say(f"\n✅ PDFs:     {pdfs_dir}/ ({sum(1 for d in downloaded_all if d.get('valid'))} files)")
+    say(f"\n✅ PDFs:     {pdfs_dir}/ ({sum(1 for d in downloaded_all if d.get('valid'))} files)",
+        stdout=False)
 
     # --- v5.8 Unit C: silent run_supplemental deferral ---
     # Initial run (not --supplemental) with recommended_next_action ==

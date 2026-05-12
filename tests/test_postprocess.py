@@ -1381,7 +1381,7 @@ class TestHotelMatchingTiers:
 
         result = do_all_matching([invoice, folio])
         assert len(result["hotel"]["matched"]) == 1
-        assert result["hotel"]["matched"][0]["match_type"] == "remark"
+        assert result["hotel"]["matched"][0]["match_type"] == "P1 (remark)"
 
     def test_p1_remark_matches_internal_codes(self):
         invoice = _mkrecord("HOTEL_INVOICE", {
@@ -1398,7 +1398,7 @@ class TestHotelMatchingTiers:
 
         result = do_all_matching([invoice, folio])
         assert len(result["hotel"]["matched"]) == 1
-        assert result["hotel"]["matched"][0]["match_type"] == "remark"
+        assert result["hotel"]["matched"][0]["match_type"] == "P1 (remark)"
 
     def test_p2_date_and_amount_match(self):
         invoice = _mkrecord("HOTEL_INVOICE", {
@@ -1414,7 +1414,7 @@ class TestHotelMatchingTiers:
 
         result = do_all_matching([invoice, folio])
         assert len(result["hotel"]["matched"]) == 1
-        assert result["hotel"]["matched"][0]["match_type"] == "date_amount"
+        assert result["hotel"]["matched"][0]["match_type"] == "P2 (date+amount)"
 
     def test_p3_date_only_fallback_fires_only_when_p1_p2_miss(self):
         """Amount differs (LLM missed VAT line), but date matches. P1+P2 miss, P3 catches."""
@@ -1452,7 +1452,7 @@ class TestHotelMatchingTiers:
         result = do_all_matching([inv_p2, inv_p3, folio])
         # Exactly one match — P2 wins, P3 invoice is unmatched
         assert len(result["hotel"]["matched"]) == 1
-        assert result["hotel"]["matched"][0]["match_type"] == "date_amount"
+        assert result["hotel"]["matched"][0]["match_type"] == "P2 (date+amount)"
         assert len(result["hotel"]["unmatched_invoices"]) == 1
 
     def test_unmatched_when_no_tier_fires(self):
@@ -1599,7 +1599,7 @@ class TestWriteReportMdP3Rendering:
 
     def _make_p2_match(self, fol_rec, inv_rec):
         return {
-            "match_type": "date_amount",
+            "match_type": "P2 (date+amount)",
             "confidence": "medium",
             "invoice": {
                 "s3Key": inv_rec["path"],
@@ -4210,3 +4210,75 @@ class TestIgnoredSummaryHelper:
         _totals, top_domain, top_count = _ignored_summary(recs)
         assert top_domain == "common.com"
         assert top_count == 2
+
+
+class TestMatchingIsSilent:
+    """v5.10: per-invoice / per-receipt comparison prints scale O(n·m) and
+    blow Quick Desktop's stdout truncation budget."""
+
+    def test_ride_hailing_match_no_prints(self, capsys):
+        from core.matching import match_ride_hailing_pairs
+        invoices = [{"transactionAmount": 10.0, "_record": {"path": "i.pdf"}}]
+        receipts = [{"totalAmount": 10.0, "transactionAmount": 10.0, "_record": {"path": "r.pdf"}}]
+        match_ride_hailing_pairs(invoices=invoices, receipts=receipts)
+        captured = capsys.readouterr()
+        assert "[RH Match]" not in captured.out
+        assert "[RH Match]" not in captured.err
+
+    def test_hotel_match_no_prints(self, capsys):
+        from core.matching import match_hotel_pairs
+        invoices = [{
+            "transactionAmount": 100.0, "transactionDate": "2026-01-01",
+            "remark": "X", "_record": {"path": "inv.pdf"},
+        }]
+        folios = [{
+            "totalAmount": 100.0, "checkOutDate": "2026-01-01",
+            "confirmationNo": "X", "_record": {"path": "fol.pdf"},
+        }]
+        match_hotel_pairs(invoices=invoices, folios=folios)
+        captured = capsys.readouterr()
+        assert "[Hotel Match]" not in captured.out
+        assert "[Hotel Match]" not in captured.err
+
+
+class TestMatchTypeAtSource:
+    """Source-of-truth contract: core.matching populates `match_type` on
+    every returned pair so downstream consumers (writer, report) never
+    re-infer it."""
+
+    def test_hotel_p1_match_labeled_at_source(self):
+        from core.matching import match_hotel_pairs
+        invoices = [{
+            "transactionAmount": 100.0, "transactionDate": "2026-01-01",
+            "remark": "CONF-X", "_record": {"path": "inv.pdf"},
+        }]
+        folios = [{
+            "totalAmount": 100.0, "checkOutDate": "2026-01-01",
+            "confirmationNo": "CONF-X", "_record": {"path": "fol.pdf"},
+        }]
+        result = match_hotel_pairs(invoices=invoices, folios=folios)
+        assert len(result["matched"]) == 1
+        assert result["matched"][0]["match_type"] == "P1 (remark)"
+
+    def test_hotel_p2_match_labeled_at_source(self):
+        from core.matching import match_hotel_pairs
+        # Different remark, but date+amount match → P2
+        invoices = [{
+            "transactionAmount": 200.0, "transactionDate": "2026-02-02",
+            "remark": "NONE", "_record": {"path": "inv.pdf"},
+        }]
+        folios = [{
+            "balance": 200.0, "checkOutDate": "2026-02-02",
+            "confirmationNo": "OTHER", "_record": {"path": "fol.pdf"},
+        }]
+        result = match_hotel_pairs(invoices=invoices, folios=folios)
+        assert len(result["matched"]) == 1
+        assert result["matched"][0]["match_type"] == "P2 (date+amount)"
+
+    def test_ride_hailing_match_labeled_at_source(self):
+        from core.matching import match_ride_hailing_pairs
+        invoices = [{"transactionAmount": 10.0, "_record": {"path": "i.pdf"}}]
+        receipts = [{"totalAmount": 10.0, "transactionAmount": 10.0, "_record": {"path": "r.pdf"}}]
+        result = match_ride_hailing_pairs(invoices=invoices, receipts=receipts)
+        assert len(result["matched"]) == 1
+        assert result["matched"][0]["match_type"] == "amount"
