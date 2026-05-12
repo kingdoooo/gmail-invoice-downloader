@@ -369,3 +369,39 @@ class TestMatchingSummaryLine:
         )
         combined = result.stdout + result.stderr
         assert "Match:" in combined, f"no Match summary line in output:\n{combined}"
+
+
+class TestStructuredProgressRail:
+    """Quick Desktop needs a bounded stdout shape: ≤7 progress lines + the
+    CHAT_MESSAGE sentinel block. Per-item / per-file detail lines go to
+    run.log only."""
+
+    def _run_postprocess(self, tmp_path):
+        import subprocess, sys, os
+        (tmp_path / "pdfs").mkdir()
+        repo_root = Path(__file__).resolve().parent.parent
+        script = repo_root / "scripts" / "download-invoices.py"
+        return subprocess.run(
+            [sys.executable, str(script),
+             "--postprocess", "--no-llm", "--output", str(tmp_path)],
+            env={**os.environ},
+            capture_output=True, text=True, timeout=60, check=False,
+        )
+
+    def test_stdout_has_canonical_progress_lines(self, tmp_path):
+        r = self._run_postprocess(tmp_path)
+        out = r.stdout
+        # --postprocess + --no-llm + empty pdfs/ still emits Match + Write.
+        assert "✓ Match:" in out
+        assert "✓ Write:" in out
+
+    def test_stdout_excludes_verbose_details(self, tmp_path):
+        r = self._run_postprocess(tmp_path)
+        out = r.stdout
+        log = (tmp_path / "run.log").read_text()
+        # "LLM provider:" historically appeared on stdout; after demotion
+        # it lives in run.log only.
+        assert "LLM provider:" in log, "LLM provider line missing from run.log"
+        assert "LLM provider:" not in out, (
+            "LLM provider line leaked to stdout — should be log-only"
+        )
