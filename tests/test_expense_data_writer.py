@@ -127,3 +127,54 @@ class TestRideHailingPairGroup:
         assert g["paired_pdf"] == "pdfs/didi_trip.pdf"
         assert g["match_type"] == "amount"
         assert g["ocr_paired"]["totalAmount"] == 139.80
+
+
+class TestSingleDocGroups:
+    def test_meal_becomes_group_with_paired_pdf_null(self, tmp_path):
+        meal = _agg_record("MEAL", {
+            "transactionAmount": 58.00,
+            "transactionDate": "2026-04-20",
+            "vendorName": "某餐厅",
+        }, path=str(tmp_path / "pdfs" / "meal.pdf"))
+
+        matching = do_all_matching([meal])
+        agg = build_aggregation(matching, [meal])
+        out = tmp_path / "expense_data.json"
+        write_expense_data_json(
+            str(out),
+            matching_result=matching, valid_records=[meal], aggregation=agg,
+            data_source="gmail", date_range=("2026-04-01", "2026-05-01"),
+            generator_tag="t", batch_dir=str(tmp_path),
+        )
+        payload = json.loads(out.read_text())
+        meal_groups = [g for g in payload["groups"] if g["category"] == "MEAL"]
+        assert len(meal_groups) == 1
+        g = meal_groups[0]
+        assert g["amount"] == "58.00"
+        assert g["paired_pdf"] is None
+        assert g["paired_kind"] is None
+        assert g["ocr_paired"] is None
+        assert g["match_type"] == "none"
+
+    def test_train_single_doc_group(self, tmp_path):
+        train = _agg_record("TRAIN", {
+            "transactionAmount": 553.50,
+            "transactionDate": "2026-03-10",
+            "vendorName": "12306",
+            "trainNumber": "G1234",
+            "departureStation": "上海虹桥",
+            "arrivalStation": "北京南",
+        }, path=str(tmp_path / "pdfs" / "train.pdf"))
+        matching = do_all_matching([train])
+        agg = build_aggregation(matching, [train])
+        out = tmp_path / "expense_data.json"
+        write_expense_data_json(
+            str(out),
+            matching_result=matching, valid_records=[train], aggregation=agg,
+            data_source="gmail", date_range=("2026-03-01", "2026-04-01"),
+            generator_tag="t", batch_dir=str(tmp_path),
+        )
+        payload = json.loads(out.read_text())
+        train_groups = [g for g in payload["groups"] if g["category"] == "TRAIN"]
+        assert len(train_groups) == 1
+        assert train_groups[0]["ocr_primary"]["trainNumber"] == "G1234"

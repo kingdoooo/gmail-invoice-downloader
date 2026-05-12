@@ -184,6 +184,79 @@ def _ridehailing_groups(
     return groups
 
 
+# Category buckets in matching_result that surface as single-document
+# groups. Key = matching_result bucket, Value = emitted category label.
+_SINGLE_DOC_BUCKETS: List[Tuple[str, str]] = [
+    ("meal",    "MEAL"),
+    ("train",   "TRAIN"),
+    ("taxi",    "TAXI"),
+    ("mobile",  "MOBILE"),
+    ("tolls",   "TOLLS"),
+    ("unknown", "UNKNOWN"),
+]
+
+
+def _amount_for_category(ocr: Dict[str, Any], category: str) -> Optional[Decimal]:
+    """Mirror of postprocess._amount_for_category — kept local so the writer
+    has no import dependency on postprocess internals."""
+    if category == "HOTEL_FOLIO":
+        return _to_decimal(ocr.get("balance")) or _to_decimal(ocr.get("transactionAmount"))
+    if category == "RIDEHAILING_RECEIPT":
+        return _to_decimal(ocr.get("totalAmount")) or _to_decimal(ocr.get("transactionAmount"))
+    return _to_decimal(ocr.get("transactionAmount"))
+
+
+def _single_doc_groups(
+    matching_result: Dict[str, Any],
+    batch_dir: str,
+) -> List[Dict[str, Any]]:
+    """Build single-document category groups (MEAL / TRAIN / TAXI / MOBILE /
+    TOLLS / UNKNOWN) from the raw-record buckets in ``matching_result``.
+
+    These categories have no pair concept — ``paired_pdf`` / ``paired_kind``
+    / ``ocr_paired`` are always None, and ``match_type`` is ``"none"``.
+    The ``id`` counter is monotonic across all buckets so every single-doc
+    group has a unique ``s<N>`` id in emission order.
+    """
+    groups: List[Dict[str, Any]] = []
+    counter = 0
+    for bucket, category in _SINGLE_DOC_BUCKETS:
+        for rec in matching_result.get(bucket, []):
+            counter += 1
+            ocr = rec.get("ocr") or {}
+            amount_dec = _amount_for_category(ocr, category)
+            if amount_dec is not None:
+                amount_dec = amount_dec.quantize(Decimal("0.01"))
+            remark_flags = _remark_flags(ocr)
+
+            confidence = "low" if remark_flags else "high"
+            if category == "UNKNOWN" or ocr == {}:
+                confidence = "low"
+
+            groups.append({
+                "id":           f"s{counter}",
+                "category":     category,
+                "date":         (
+                    ocr.get("transactionDate")
+                    or ocr.get("checkOutDate")
+                    or ocr.get("departureDate")
+                    or rec.get("date")
+                ),
+                "amount":       _decimal_to_str(amount_dec),
+                "currency":     ocr.get("currency") or "CNY",
+                "vendor":       ocr.get("vendorName") or ocr.get("hotelName") or rec.get("merchant") or "—",
+                "confidence":   confidence,
+                "match_type":   "none",
+                "remark_flags": remark_flags,
+                "primary_pdf":  _rel_pdf(batch_dir, rec.get("path")),
+                "paired_pdf":   None,
+                "paired_kind":  None,
+                "ocr_primary":  dict(ocr),
+                "ocr_paired":   None,
+            })
+    return groups
+
+
 def write_expense_data_json(
     path: str,
     *,
@@ -208,7 +281,8 @@ def write_expense_data_json(
 
     groups = _hotel_groups(matching_result, batch_dir)
     groups.extend(_ridehailing_groups(matching_result, batch_dir))
-    # Single-document categories, orphans, unparsed, summary: added in Tasks 4-6.
+    groups.extend(_single_doc_groups(matching_result, batch_dir))
+    # Orphans, unparsed, summary: added in Tasks 5-6.
     payload: Dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "batch_dir":      batch_dir,
