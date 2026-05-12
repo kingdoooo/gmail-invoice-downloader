@@ -228,7 +228,7 @@ class TestOrphans:
 
 
 class TestUnparsed:
-    def test_ocr_failed_goes_to_unparsed(self, tmp_path):
+    def test_ocr_none_goes_to_unparsed_as_no_ocr(self, tmp_path):
         rec = {
             "path":     str(tmp_path / "pdfs" / "garbled.pdf"),
             "valid":    True,
@@ -249,4 +249,26 @@ class TestUnparsed:
         assert len(payload["unparsed"]) == 1
         u = payload["unparsed"][0]
         assert u["primary_pdf"] == "pdfs/garbled.pdf"
-        assert u["reason"] in ("ocr_failed", "no_ocr")
+        assert u["reason"] == "no_ocr"
+
+    def test_ocr_empty_dict_goes_to_unparsed_as_ocr_failed(self, tmp_path):
+        """When OCR ran but produced an empty dict (parse-failure, not
+        no-OCR), reason must be 'ocr_failed' — distinct from 'no_ocr'."""
+        rec = {
+            "path":     str(tmp_path / "pdfs" / "parsefail.pdf"),
+            "valid":    True,
+            "category": "UNPARSED",
+            "ocr":      {},
+        }
+        matching = do_all_matching([rec])
+        agg = build_aggregation(matching, [rec])
+        out = tmp_path / "expense_data.json"
+        write_expense_data_json(
+            str(out),
+            matching_result=matching, valid_records=[rec], aggregation=agg,
+            data_source="gmail", date_range=("2026-01-01", "2026-02-01"),
+            generator_tag="t", batch_dir=str(tmp_path),
+        )
+        payload = json.loads(out.read_text())
+        assert len(payload["unparsed"]) == 1
+        assert payload["unparsed"][0]["reason"] == "ocr_failed"
