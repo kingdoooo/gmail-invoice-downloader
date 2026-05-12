@@ -198,11 +198,22 @@ _SINGLE_DOC_BUCKETS: List[Tuple[str, str]] = [
 
 def _amount_for_category(ocr: Dict[str, Any], category: str) -> Optional[Decimal]:
     """Mirror of postprocess._amount_for_category — kept local so the writer
-    has no import dependency on postprocess internals."""
+    has no import dependency on postprocess internals.
+
+    Uses explicit ``is None`` fallback (not ``or``) so a legitimate
+    ``Decimal("0")`` primary value is preserved rather than silently
+    falling through to the secondary field.
+    """
     if category == "HOTEL_FOLIO":
-        return _to_decimal(ocr.get("balance")) or _to_decimal(ocr.get("transactionAmount"))
+        amt = _to_decimal(ocr.get("balance"))
+        if amt is None:
+            amt = _to_decimal(ocr.get("transactionAmount"))
+        return amt
     if category == "RIDEHAILING_RECEIPT":
-        return _to_decimal(ocr.get("totalAmount")) or _to_decimal(ocr.get("transactionAmount"))
+        amt = _to_decimal(ocr.get("totalAmount"))
+        if amt is None:
+            amt = _to_decimal(ocr.get("transactionAmount"))
+        return amt
     return _to_decimal(ocr.get("transactionAmount"))
 
 
