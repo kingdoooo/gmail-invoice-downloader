@@ -272,3 +272,38 @@ class TestUnparsed:
         payload = json.loads(out.read_text())
         assert len(payload["unparsed"]) == 1
         assert payload["unparsed"][0]["reason"] == "ocr_failed"
+
+
+class TestSummary:
+    def test_summary_mirrors_aggregation(self, tmp_path):
+        hotel_inv = _agg_record("HOTEL_INVOICE", {
+            "transactionAmount": 1000.00, "transactionDate": "2026-03-19",
+            "remark": "A", "vendorName": "H",
+        }, path=str(tmp_path / "pdfs" / "h_inv.pdf"))
+        hotel_fol = _agg_record("HOTEL_FOLIO", {
+            "balance": 1000.00, "checkOutDate": "2026-03-19",
+            "confirmationNo": "A", "hotelName": "H",
+        }, path=str(tmp_path / "pdfs" / "h_fol.pdf"))
+        meal = _agg_record("MEAL", {
+            "transactionAmount": 50.00, "transactionDate": "2026-03-20",
+            "vendorName": "M",
+        }, path=str(tmp_path / "pdfs" / "m.pdf"))
+        records = [hotel_inv, hotel_fol, meal]
+        matching = do_all_matching(records)
+        for pair in matching["hotel"]["matched"]:
+            pair.setdefault("match_type", "P1 (remark)")
+        agg = build_aggregation(matching, records)
+        out = tmp_path / "expense_data.json"
+        write_expense_data_json(
+            str(out),
+            matching_result=matching, valid_records=records, aggregation=agg,
+            data_source="gmail", date_range=("2026-03-01", "2026-04-01"),
+            generator_tag="t", batch_dir=str(tmp_path),
+        )
+        payload = json.loads(out.read_text())
+        s = payload["summary"]
+        assert s["voucher_count"] == 2   # merged hotel pair + meal
+        assert s["subtotals"]["HOTEL"] == "1000.00"
+        assert s["subtotals"]["MEAL"] == "50.00"
+        assert s["grand_total"] == "1050.00"
+        assert s["low_conf"] == {"count": 0, "amount": "0.00"}

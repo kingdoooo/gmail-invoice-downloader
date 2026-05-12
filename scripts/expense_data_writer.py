@@ -320,6 +320,29 @@ def _unparsed(
     return out
 
 
+def _summary(aggregation: Dict[str, Any]) -> Dict[str, Any]:
+    """Materialize summary block from the aggregation dict.
+
+    Decimals become strings for JSON stability. voucher_count already
+    excludes UNPARSED per build_aggregation's contract. build_aggregation
+    quantizes subtotals, grand_total, and low_conf.amount to 2 dp, so
+    _decimal_to_str (str()) emits canonical "1000.00" form directly.
+    """
+    subtotals: Dict[str, str] = {
+        cat: _decimal_to_str(val) or "0.00"
+        for cat, val in aggregation["subtotals"].items()
+    }
+    return {
+        "voucher_count": aggregation["voucher_count"],
+        "subtotals":     subtotals,
+        "grand_total":   _decimal_to_str(aggregation["grand_total"]) or "0.00",
+        "low_conf": {
+            "count":  aggregation["low_conf"]["count"],
+            "amount": _decimal_to_str(aggregation["low_conf"]["amount"]) or "0.00",
+        },
+    }
+
+
 def write_expense_data_json(
     path: str,
     *,
@@ -356,7 +379,7 @@ def write_expense_data_json(
         "groups":         groups,
         "orphans":        _orphans(matching_result, batch_dir),
         "unparsed":       _unparsed(matching_result, batch_dir),
-        "summary":        {},
+        "summary":        _summary(aggregation),
     }
 
     out_dir = os.path.dirname(os.path.abspath(path)) or "."
