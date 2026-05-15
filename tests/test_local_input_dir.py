@@ -168,3 +168,105 @@ class TestArgparseMutualExclusion:
         assert code == 1
         captured = capsys.readouterr()
         assert "No PDF" in captured.err
+
+
+class TestRunLocalDirMode:
+    """Integration: --input-dir drives the full Step 6-10 pipeline."""
+
+    def _make_fake_pdf(self, path: Path, content: bytes = b"%PDF-1.4 fake"):
+        path.write_bytes(content)
+
+    def _mock_analyze_batch(self, monkeypatch):
+        """Mock analyze_pdf_batch to return plausible OCR for any PDF."""
+        import postprocess
+
+        def fake_analyze(records, *, use_llm=True, logger=None, max_workers=None):
+            result = {}
+            for rec in records:
+                p = rec["path"]
+                result[p] = {
+                    "vendorName": "TestVendor",
+                    "transactionDate": "2026-03-15",
+                    "transactionAmount": 100.0,
+                    "currency": "CNY",
+                    "docType": "增值税普通电子发票",
+                    "invoiceCode": f"INV{hash(p) % 10000:04d}",
+                }
+            return result
+
+        monkeypatch.setattr(postprocess, "analyze_pdf_batch", fake_analyze)
+
+    def _invoke(self, cli_module, monkeypatch, argv):
+        monkeypatch.setattr(sys, "argv", ["download-invoices.py"] + argv)
+        try:
+            cli_module.main()
+        except SystemExit as se:
+            return int(se.code) if se.code is not None else 0
+        return 0
+
+    def test_basic_local_run(self, cli_module, monkeypatch, tmp_path):
+        """PDFs from a local dir produce report + CSV + missing.json + zip."""
+        src = tmp_path / "invoices"
+        src.mkdir()
+        self._make_fake_pdf(src / "hotel_invoice.pdf")
+        self._make_fake_pdf(src / "meal.pdf")
+        out = tmp_path / "output"
+
+        self._mock_analyze_batch(monkeypatch)
+        monkeypatch.setattr("download_invoices_cli.run_preflight", lambda **kw: 0,
+                            raising=False)
+
+        code = self._invoke(cli_module, monkeypatch, [
+            "--input-dir", str(src),
+            "--output", str(out),
+            "--skip-preflight",
+        ])
+        assert code in (0, 5)  # 0=ok or 5=partial (unmatched is fine)
+
+        # Deliverables exist
+        assert (out / "下载报告.md").exists()
+        assert (out / "发票汇总.csv").exists()
+        assert (out / "missing.json").exists()
+        assert (out / "expense_data.json").exists()
+        # expense_data.json has data_source="local"
+        import json
+        ed = json.loads((out / "expense_data.json").read_text())
+        assert ed["data_source"] == "local"
+        # PDFs were copied
+        assert (out / "pdfs" / "hotel_invoice.pdf").exists()
+        assert (out / "pdfs" / "meal.pdf").exists()
+
+    def test_report_shows_local_mode_header(self, cli_module, monkeypatch, tmp_path):
+        """Report header says '本地发票处理报告' not 'Gmail'."""
+        src = tmp_path / "invoices"
+        src.mkdir()
+        self._make_fake_pdf(src / "test.pdf")
+        out = tmp_path / "output"
+
+        self._mock_analyze_batch(monkeypatch)
+
+        code = self._invoke(cli_module, monkeypatch, [
+            "--input-dir", str(src),
+            "--output", str(out),
+            "--skip-preflight",
+        ])
+
+        report = (out / "下载报告.md").read_text()
+        assert "本地发票处理报告" in report
+        assert str(src) in report  # shows input dir path
+
+    def test_nested_pdfs_collected(self, cli_module, monkeypatch, tmp_path):
+        """PDFs in subdirectories are found and copied."""
+        src = tmp_path / "invoices"
+        (src / "2026" / "Q1").mkdir(parents=True)
+        self._make_fake_pdf(src / "2026" / "Q1" / "deep.pdf")
+        out = tmp_path / "output"
+
+        self._mock_analyze_batch(monkeypatch)
+
+        code = self._invoke(cli_module, monkeypatch, [
+            "--input-dir", str(src),
+            "--output", str(out),
+            "--skip-preflight",
+        ])
+        assert (out / "pdfs" / "deep.pdf").exists()

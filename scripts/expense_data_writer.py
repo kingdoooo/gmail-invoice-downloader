@@ -55,14 +55,10 @@ def _rel_pdf(batch_dir: str, abs_path: Optional[str]) -> Optional[str]:
     return rel.replace(os.sep, "/")
 
 
-def _normalize_iso_date(s: Optional[str]) -> str:
-    """Normalize YYYY/MM/DD → YYYY-MM-DD. Passes ISO through unchanged.
-
-    Non-date strings (like "?") are returned unchanged so the writer stays
-    robust when the caller hasn't filled in a real date yet.
-    """
+def _normalize_iso_date(s: Optional[str]) -> Optional[str]:
+    """Normalize YYYY/MM/DD → YYYY-MM-DD. None → None (JSON null)."""
     if s is None:
-        return "?"
+        return None
     return s.replace("/", "-")
 
 

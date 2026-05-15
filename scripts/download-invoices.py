@@ -956,9 +956,254 @@ def _copy_pdfs_flat(
     return mapping
 
 
-def _run_local_dir_mode(*, input_dir, pdf_paths, output_dir, use_llm, skip_preflight):
-    """Run the local-directory pipeline (Task 3 will replace this stub)."""
-    raise NotImplementedError("_run_local_dir_mode: Task 3")
+def _run_local_dir_mode(
+    *,
+    input_dir: str,
+    pdf_paths: list[str],
+    output_dir: str,
+    use_llm: bool,
+    skip_preflight: bool,
+) -> int:
+    """Process PDFs from a local directory through Steps 6-10.
+
+    Skips Gmail (Steps 1-5). Copies PDFs into <output>/pdfs/, builds
+    synthetic records, then runs the full postprocess pipeline.
+
+    Returns an exit code (does not sys.exit).
+    """
+    # --- Preflight ---
+    if not skip_preflight:
+        sys.path.insert(0, SCRIPT_DIR)
+        from doctor import run_preflight
+        pre_code = run_preflight(verbose=True)
+        if pre_code != 0:
+            print("\nERROR: preflight failed. Fix the above or pass --skip-preflight.",
+                  file=sys.stderr)
+            return EXIT_AUTH
+        print()
+
+    pdfs_dir = os.path.join(output_dir, "pdfs")
+    os.makedirs(pdfs_dir, exist_ok=True)
+
+    log_path = os.path.join(output_dir, "run.log")
+    log = open(log_path, "w")
+    import atexit as _atexit
+    _atexit.register(lambda f=log: (f.flush(), f.close()) if not f.closed else None)
+
+    def say(msg, *, stdout=True):
+        if stdout:
+            print(msg)
+        print(msg, file=log, flush=True)
+
+    say("=" * 70)
+    say("Gmail Invoice Downloader — LOCAL DIR mode")
+    say(f"Run started @ {datetime.datetime.now(CST).strftime('%Y-%m-%d %H:%M:%S')} CST",
+        stdout=False)
+    say("=" * 70)
+    say(f"Input directory: {input_dir}")
+    say(f"LLM provider: {os.environ.get('LLM_PROVIDER', 'bedrock')}"
+        + (" [disabled]" if not use_llm else ""),
+        stdout=False)
+
+    # --- Step 0b: copy PDFs flat ---
+    say(f"\n--- Step 0: Copy {len(pdf_paths)} PDF(s) to output ---")
+    mapping = _copy_pdfs_flat(pdf_paths, input_dir, pdfs_dir)
+    say(f"  Copied {len(mapping)} PDF(s) to {pdfs_dir}")
+
+    # --- Step 0c: build synthetic records ---
+    records = []
+    for m in mapping:
+        records.append({
+            "path": m["dest_path"],
+            "valid": True,
+            "info": "ok",
+            "method": "LOCAL_DIR",
+            "merchant": None,
+            "date": None,
+            "doc_type": "UNKNOWN",
+            "message_id": m["source_rel"],
+            "subject": os.path.basename(m["source_abs"]),
+            "internal_date": None,
+            "sender": None,
+            "sender_email": None,
+            "source_path": m["source_abs"],
+        })
+
+    # --- Step 6: OCR ---
+    if use_llm and records:
+        say("\n--- Step 6: LLM OCR + classify + plausibility ---", stdout=False)
+        t0 = time.time()
+        try:
+            analyses = analyze_pdf_batch(
+                records,
+                use_llm=use_llm,
+                logger=log,
+            )
+        except (LLMAuthError, LLMConfigError) as e:
+            say(f"LLM config error: {e}")
+            print(f"\nREMEDIATION: {e}", file=sys.stderr)
+            log.close()
+            return EXIT_LLM_CONFIG
+        say(f"  OCR done for {len(analyses)} files in {time.time()-t0:.1f}s",
+            stdout=False)
+        say(f"OCR: {len(analyses)}/{len(records)}")
+
+        # --- Step 7: rename by OCR ---
+        say("\n--- Step 7: rename files by OCR ---", stdout=False)
+        renamed = 0
+        for rec in records:
+            analysis = analyses.get(rec.get("path")) or {}
+            old_name = os.path.basename(rec.get("path", ""))
+            rename_by_ocr(rec, analysis, pdfs_dir)
+            new_name = os.path.basename(rec.get("path", ""))
+            if new_name != old_name:
+                renamed += 1
+        say(f"  renamed {renamed}/{len(records)} files", stdout=False)
+    else:
+        say("\n--- Step 6+7: skipped (LLM disabled or no PDFs) ---", stdout=False)
+        for rec in records:
+            rec["category"] = "UNPARSED"
+            rec["ocr"] = None
+
+    # --- Step 8: matching ---
+    say("\n--- Step 8: matching ---", stdout=False)
+    matching_result = do_all_matching(records)
+
+    # --- Step 8.5: aggregation ---
+    dedup_removed_ids = {id(r) for r in matching_result.get("dedup_removed", [])}
+    valid_records = [
+        d for d in records
+        if d.get("valid") and id(d) not in dedup_removed_ids
+    ]
+    ignored_records = [d for d in valid_records if d.get("category") == "IGNORED"]
+    reimbursable_records = [d for d in valid_records if d.get("category") != "IGNORED"]
+    aggregation = build_aggregation(matching_result, reimbursable_records)
+
+    # --- Derive date range from OCR results ---
+    ocr_dates = []
+    for rec in records:
+        ocr = rec.get("ocr") or {}
+        d = ocr.get("transactionDate")
+        if d:
+            ocr_dates.append(d[:10])
+    if ocr_dates:
+        date_range_display = (min(ocr_dates), max(ocr_dates))
+    else:
+        date_range_display = (None, None)
+
+    # --- Step 9.-1: expense_data.json ---
+    expense_data_path = os.path.join(output_dir, "expense_data.json")
+    write_expense_data_json(
+        expense_data_path,
+        matching_result=matching_result,
+        valid_records=reimbursable_records,
+        aggregation=aggregation,
+        data_source="local",
+        date_range=date_range_display,
+        generator_tag=_generator_tag(),
+        batch_dir=output_dir,
+    )
+    say(f"expense_data.json: {expense_data_path}", stdout=False)
+
+    # --- Step 9c: missing.json ---
+    missing_path = os.path.join(output_dir, "missing.json")
+    prev_hash = _previous_convergence_hash(output_dir)
+    missing_payload = write_missing_json(
+        missing_path,
+        batch_dir=output_dir,
+        iteration=1,
+        iteration_cap=1,
+        matching_result=matching_result,
+        unparsed_records=matching_result.get("unparsed", []),
+        previous_convergence_hash=prev_hash,
+        run_start_date=None,
+        run_end_date=None,
+    )
+
+    # For report/summary display, None dates become "?"
+    date_range_for_display = (
+        date_range_display[0] or "?",
+        date_range_display[1] or "?",
+    )
+
+    # --- Step 9a: 下载报告.md ---
+    report_path = os.path.join(output_dir, "下载报告.md")
+    write_report_md(
+        report_path,
+        downloaded_all=records,
+        failed=[],
+        skipped=[],
+        matching_result=matching_result,
+        date_range=date_range_for_display,
+        iteration=1,
+        supplemental=False,
+        aggregation=aggregation,
+        out_of_range_items=missing_payload.get("out_of_range_items", []),
+        ignored_records=ignored_records,
+        mode="local",
+        input_dir_path=input_dir,
+    )
+    say(f"\nReport:   {report_path}")
+
+    # --- Step 9b: 发票汇总.csv ---
+    csv_path = os.path.join(output_dir, "发票汇总.csv")
+    n_csv = write_summary_csv(csv_path, aggregation)
+    say(f"CSV:      {csv_path}  ({n_csv} rows)", stdout=False)
+    say(f"missing.json: {missing_path}  "
+        f"(status={missing_payload['status']}, "
+        f"next={missing_payload['recommended_next_action']}, "
+        f"items={len(missing_payload['items'])})",
+        stdout=False)
+    say("Write: expense_data.json, CSV, report done")
+
+    # --- Step 10: zip ---
+    this_run_paths = _collect_this_run_pdf_paths(records)
+    leftover_count = _count_leftover_pdfs(pdfs_dir, this_run_paths)
+    if leftover_count > 0:
+        say(
+            f"pdfs/ has {leftover_count} PDF(s) not in this run's records, "
+            f"not included in zip."
+        )
+    zip_path = None
+    try:
+        zip_path = zip_output(output_dir, include_pdf_paths=this_run_paths)
+        say(f"Zip:      {zip_path}")
+    except RuntimeError as e:
+        say(f"zip skipped: {e}")
+
+    # --- Step 11: OpenClaw chat summary ---
+    say("")
+    print_openclaw_summary(
+        aggregation,
+        output_dir=output_dir,
+        zip_path=zip_path,
+        csv_path=csv_path,
+        md_path=report_path,
+        log_path=log_path,
+        missing_status=missing_payload["recommended_next_action"],
+        date_range=date_range_for_display,
+        writer=say,
+        ignored_records=ignored_records,
+        mode="local",
+        input_dir_path=input_dir,
+    )
+
+    # --- Exit semantics ---
+    hotel = matching_result.get("hotel", {})
+    rh = matching_result.get("ridehailing", {})
+    unparsed = matching_result.get("unparsed", [])
+    if (unparsed or hotel.get("unmatched_invoices") or hotel.get("unmatched_folios")
+            or rh.get("unmatched_invoices") or rh.get("unmatched_receipts")):
+        print(
+            "\nREMEDIATION: partial result — inspect missing.json for items "
+            "needing follow-up.",
+            file=sys.stderr,
+        )
+        log.close()
+        return EXIT_PARTIAL
+
+    log.close()
+    return EXIT_OK
 
 
 def _inspect_existing_output_dir(output_dir: str) -> dict:
