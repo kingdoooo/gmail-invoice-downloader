@@ -925,7 +925,7 @@ def _scan_pdf_dir(input_dir: str) -> list[str]:
     Symlinks are NOT followed (prevents infinite loops on cyclic links).
     """
     found = []
-    for dirpath, _dirs, filenames in os.walk(input_dir):
+    for dirpath, _dirs, filenames in os.walk(input_dir, followlinks=False):
         for fn in filenames:
             if fn.lower().endswith(".pdf"):
                 found.append(os.path.join(dirpath, fn))

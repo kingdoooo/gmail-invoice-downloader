@@ -304,6 +304,80 @@ class TestGmailModeReportRegression:
         assert "本地" not in content
 
 
+class TestOpenClawSummaryLocalMode:
+    """Direct tests for print_openclaw_summary with mode='local'."""
+
+    @staticmethod
+    def _capture(**kwargs):
+        from postprocess import print_openclaw_summary
+        sink = []
+        kwargs.setdefault("writer", lambda s: sink.append(s))
+        print_openclaw_summary(**kwargs)
+        return sink
+
+    @staticmethod
+    def _default_paths(tmp_path):
+        return {
+            "output_dir": str(tmp_path),
+            "zip_path": str(tmp_path / "package.zip"),
+            "csv_path": str(tmp_path / "发票汇总.csv"),
+            "md_path": str(tmp_path / "下载报告.md"),
+            "log_path": str(tmp_path / "run.log"),
+        }
+
+    def test_local_mode_title(self, cli_module, tmp_path):
+        """Non-empty local summary uses '本地发票处理简报' title."""
+        from postprocess import do_all_matching, build_aggregation
+        rec = {
+            "path": "/tmp/test.pdf", "valid": True, "category": "MEAL",
+            "ocr": {"transactionDate": "2026-03-15", "transactionAmount": 50.0,
+                    "vendorName": "TestCafe", "currency": "CNY"},
+        }
+        matching = do_all_matching([rec])
+        agg = build_aggregation(matching, [rec])
+        lines = self._capture(
+            aggregation=agg, **self._default_paths(tmp_path),
+            missing_status="stop", date_range=("?", "?"),
+            mode="local", input_dir_path="/tmp/invoices",
+        )
+        text = "\n".join(lines)
+        assert "本地发票处理简报" in text
+        assert "发票下载简报" not in text
+
+    def test_local_mode_empty_result(self, cli_module, tmp_path):
+        """Empty local result shows input dir, not date range."""
+        from postprocess import do_all_matching, build_aggregation
+        matching = do_all_matching([])
+        agg = build_aggregation(matching, [])
+        lines = self._capture(
+            aggregation=agg, **self._default_paths(tmp_path),
+            missing_status="stop", date_range=("?", "?"),
+            mode="local", input_dir_path="/tmp/invoices",
+        )
+        text = "\n".join(lines)
+        assert "未识别到有效凭证" in text
+        assert "/tmp/invoices" in text
+        assert "日期范围" not in text
+
+    def test_local_mode_suppresses_supplemental(self, cli_module, tmp_path):
+        """Local mode does NOT suggest --supplemental command."""
+        from postprocess import do_all_matching, build_aggregation
+        rec = {
+            "path": "/tmp/test.pdf", "valid": True, "category": "MEAL",
+            "ocr": {"transactionDate": "2026-03-15", "transactionAmount": 50.0,
+                    "vendorName": "TestCafe", "currency": "CNY"},
+        }
+        matching = do_all_matching([rec])
+        agg = build_aggregation(matching, [rec])
+        lines = self._capture(
+            aggregation=agg, **self._default_paths(tmp_path),
+            missing_status="run_supplemental", date_range=("?", "?"),
+            mode="local", input_dir_path="/tmp/invoices",
+        )
+        text = "\n".join(lines)
+        assert "--supplemental" not in text
+
+
 class TestLocalDirNoLlm:
     def _make_fake_pdf(self, path):
         path.write_bytes(b"%PDF-1.4 fake")
