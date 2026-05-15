@@ -107,3 +107,64 @@ class TestCopyPdfsFlat:
         mapping = cli_module._copy_pdfs_flat(paths, str(src), str(dst))
         dest_names = sorted(m["dest_basename"] for m in mapping)
         assert dest_names == ["same.pdf", "same_1.pdf", "same_2.pdf"]
+
+
+class TestArgparseMutualExclusion:
+    """--input-dir is mutually exclusive with Gmail-specific flags."""
+
+    def _invoke(self, cli_module, monkeypatch, argv):
+        monkeypatch.setattr(sys, "argv", ["download-invoices.py"] + argv)
+        try:
+            cli_module.main()
+        except SystemExit as se:
+            return int(se.code) if se.code is not None else 0
+        return 0
+
+    def test_input_dir_without_output_fails(self, cli_module, monkeypatch, capsys):
+        """--input-dir requires --output."""
+        code = self._invoke(cli_module, monkeypatch, ["--input-dir", "/tmp/x"])
+        assert code != 0
+
+    def test_input_dir_with_start_fails(self, cli_module, monkeypatch, capsys):
+        code = self._invoke(cli_module, monkeypatch, [
+            "--input-dir", "/tmp/x", "--output", "/tmp/o",
+            "--start", "2026/01/01", "--end", "2026/05/01",
+        ])
+        assert code == 1
+        captured = capsys.readouterr()
+        assert "REMEDIATION" in captured.err
+        assert "--input-dir" in captured.err
+
+    def test_input_dir_with_supplemental_fails(self, cli_module, monkeypatch, capsys):
+        code = self._invoke(cli_module, monkeypatch, [
+            "--input-dir", "/tmp/x", "--output", "/tmp/o",
+            "--supplemental",
+        ])
+        assert code == 1
+
+    def test_input_dir_with_postprocess_only_fails(self, cli_module, monkeypatch, capsys):
+        code = self._invoke(cli_module, monkeypatch, [
+            "--input-dir", "/tmp/x", "--output", "/tmp/o",
+            "--postprocess-only",
+        ])
+        assert code == 1
+
+    def test_input_dir_nonexistent_fails(self, cli_module, monkeypatch, capsys, tmp_path):
+        bad = str(tmp_path / "nope")
+        code = self._invoke(cli_module, monkeypatch, [
+            "--input-dir", bad, "--output", str(tmp_path / "out"),
+        ])
+        assert code == 1
+        captured = capsys.readouterr()
+        assert "REMEDIATION" in captured.err
+        assert "does not exist" in captured.err
+
+    def test_input_dir_no_pdfs_fails(self, cli_module, monkeypatch, capsys, tmp_path):
+        empty = tmp_path / "empty"
+        empty.mkdir()
+        code = self._invoke(cli_module, monkeypatch, [
+            "--input-dir", str(empty), "--output", str(tmp_path / "out"),
+        ])
+        assert code == 1
+        captured = capsys.readouterr()
+        assert "No PDF" in captured.err

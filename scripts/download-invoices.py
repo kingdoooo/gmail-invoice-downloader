@@ -956,6 +956,11 @@ def _copy_pdfs_flat(
     return mapping
 
 
+def _run_local_dir_mode(*, input_dir, pdf_paths, output_dir, use_llm, skip_preflight):
+    """Run the local-directory pipeline (Task 3 will replace this stub)."""
+    raise NotImplementedError("_run_local_dir_mode: Task 3")
+
+
 def _inspect_existing_output_dir(output_dir: str) -> dict:
     """Inspect output_dir before a fresh run to detect prior-batch content.
 
@@ -1285,6 +1290,9 @@ def main():
     ap.add_argument("--creds", default=DEFAULT_CREDS)
     ap.add_argument("--token", default=DEFAULT_TOKEN)
     ap.add_argument("--max-results", type=int, default=1000)
+    ap.add_argument("--input-dir", default=None,
+                    help="Process PDFs from a local directory instead of Gmail. "
+                         "Mutually exclusive with --start/--end/--supplemental/--postprocess-only.")
 
     # v5.3 supplemental / loop flags
     ap.add_argument("--supplemental", action="store_true",
@@ -1329,14 +1337,69 @@ def main():
 
     args = ap.parse_args()
 
-    # Enforce --start / --end outside --postprocess-only (they were declared
-    # non-required so the postprocess-only path stays ergonomic, but the Gmail
-    # flow genuinely requires them).
+    # --- --input-dir: local directory mode (skip Gmail entirely) ---
+    if args.input_dir:
+        conflicts = []
+        if args.start:
+            conflicts.append("--start")
+        if args.end:
+            conflicts.append("--end")
+        if args.supplemental:
+            conflicts.append("--supplemental")
+        if args.postprocess_only:
+            conflicts.append("--postprocess-only")
+        if args.query:
+            conflicts.append("--query")
+        if args.iteration is not None:
+            conflicts.append("--iteration")
+        if conflicts:
+            print(
+                f"\nREMEDIATION: --input-dir is mutually exclusive with Gmail flags: "
+                f"{', '.join(conflicts)}. Use --input-dir alone to process local PDFs.",
+                file=sys.stderr,
+            )
+            sys.exit(EXIT_UNKNOWN)
+
+        # Validate input dir exists and has PDFs
+        input_dir = os.path.expanduser(args.input_dir)
+        if not os.path.isdir(input_dir):
+            print(
+                f"\nREMEDIATION: --input-dir path does not exist or is not a "
+                f"directory: {input_dir}",
+                file=sys.stderr,
+            )
+            sys.exit(EXIT_UNKNOWN)
+
+        pdf_paths = _scan_pdf_dir(input_dir)
+        if not pdf_paths:
+            print(
+                f"\nREMEDIATION: No PDF files found in {input_dir} (recursive scan).",
+                file=sys.stderr,
+            )
+            sys.exit(EXIT_UNKNOWN)
+
+        # Propagate LLM flags
+        if args.no_llm:
+            os.environ["LLM_PROVIDER"] = "none"
+        elif args.llm_provider:
+            os.environ["LLM_PROVIDER"] = args.llm_provider
+
+        sys.exit(_run_local_dir_mode(
+            input_dir=input_dir,
+            pdf_paths=pdf_paths,
+            output_dir=os.path.expanduser(args.output),
+            use_llm=(os.environ.get("LLM_PROVIDER", "bedrock") != "none"),
+            skip_preflight=args.skip_preflight,
+        ))
+
+    # Enforce --start / --end outside --postprocess-only / --input-dir (they were
+    # declared non-required so the postprocess-only path stays ergonomic, but the
+    # Gmail flow genuinely requires them).
     if not args.postprocess_only and (not args.start or not args.end):
         print(
             "\nREMEDIATION: --start and --end are required for normal runs. "
             "Pass --postprocess-only to skip Gmail and re-run Step 6-10 against "
-            "existing <output>/pdfs/.",
+            "existing <output>/pdfs/. Or use --input-dir to process local PDFs.",
             file=sys.stderr,
         )
         sys.exit(EXIT_UNKNOWN)
