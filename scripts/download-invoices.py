@@ -909,6 +909,53 @@ def _count_leftover_pdfs(pdfs_dir: str, this_run_paths: set) -> int:
     return leftover
 
 
+def _scan_pdf_dir(input_dir: str) -> list[str]:
+    """Recursively collect all PDF files under *input_dir*.
+
+    Returns absolute paths. Case-insensitive extension match (.pdf, .PDF, .Pdf).
+    Symlinks are NOT followed (prevents infinite loops on cyclic links).
+    """
+    found = []
+    for dirpath, _dirs, filenames in os.walk(input_dir):
+        for fn in filenames:
+            if fn.lower().endswith(".pdf"):
+                found.append(os.path.join(dirpath, fn))
+    found.sort()
+    return found
+
+
+def _copy_pdfs_flat(
+    pdf_paths: list[str],
+    input_dir: str,
+    dest_dir: str,
+) -> list[dict]:
+    """Copy *pdf_paths* into *dest_dir*, flattened. Resolve conflicts with _N suffix.
+
+    Returns a list of dicts: {source_abs, source_rel, dest_basename, dest_path}.
+    """
+    used: dict[str, int] = {}  # lowercase basename -> next suffix
+    mapping = []
+    for src_abs in pdf_paths:
+        base = os.path.basename(src_abs)
+        stem, ext = os.path.splitext(base)
+        key = base.lower()
+        if key in used:
+            new_base = f"{stem}_{used[key]}{ext}"
+            used[key] += 1
+        else:
+            new_base = base
+            used[key] = 1
+        dest_path = os.path.join(dest_dir, new_base)
+        shutil.copy2(src_abs, dest_path)
+        mapping.append({
+            "source_abs": os.path.abspath(src_abs),
+            "source_rel": os.path.relpath(src_abs, input_dir),
+            "dest_basename": new_base,
+            "dest_path": dest_path,
+        })
+    return mapping
+
+
 def _inspect_existing_output_dir(output_dir: str) -> dict:
     """Inspect output_dir before a fresh run to detect prior-batch content.
 
