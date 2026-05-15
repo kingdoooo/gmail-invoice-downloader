@@ -29,8 +29,8 @@ python3 scripts/download-invoices.py \
 
 ### 必备
 - Gmail API OAuth2 credentials + token：
-  - `~/.openclaw/credentials/gmail/credentials.json`（Desktop app 类型 OAuth client）
-  - `~/.openclaw/credentials/gmail/token.json`（scope: `gmail.readonly`）
+  - `~/.config/gmail/credentials.json`（Desktop app 类型 OAuth client）
+  - `~/.config/gmail/token.json`（scope: `gmail.readonly`）
 - Python 3.10+
 - `curl`（链接型下载，会跟随重定向）
 - `pdftotext`（poppler-utils — LLM 幻觉金额检测需要）

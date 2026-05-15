@@ -35,7 +35,7 @@ brew install poppler
 pip install -r requirements.txt
 
 # 3. 配 Gmail OAuth（见 references/setup.md）
-#    默认凭据目录：~/.openclaw/credentials/gmail/
+#    默认凭据目录：~/.config/gmail/
 #    放入 credentials.json 后运行：
 python3 scripts/gmail-auth.py
 
@@ -62,7 +62,7 @@ python3 scripts/download-invoices.py \
 
 你需要先告诉 Agent 的三件事（直接把这个Repo链接丢给 Agent 也行，它会指导你按流程走 ）：
 
-1. **Gmail OAuth 凭据** —— 参考 [`references/setup.md`](references/setup.md) 在 Google Cloud 建一个 OAuth client，把 `credentials.json` 放到 `~/.openclaw/credentials/gmail/credentials.json`（或另选路径 + 运行时带 `--creds <path>` 覆盖）。首次跑 `python3 scripts/gmail-auth.py` 会交互式地生成 `token.json`，之后自动刷新 —— 这一步需要人打开浏览器授权，Agent 做不了。
+1. **Gmail OAuth 凭据** —— 参考 [`references/setup.md`](references/setup.md) 在 Google Cloud 建一个 OAuth client，把 `credentials.json` 放到 `~/.config/gmail/credentials.json`（或另选路径 + 运行时带 `--creds <path>` 覆盖）。首次跑 `python3 scripts/gmail-auth.py` 会交互式地生成 `token.json`，之后自动刷新 —— 这一步需要人打开浏览器授权，Agent 做不了。
 2. **LLM provider 凭据** —— 默认 AWS Bedrock，需要 `AWS_REGION` + 任一种 AWS 凭据（IAM role / `AWS_PROFILE` / AK/SK / `AWS_BEARER_TOKEN_BEDROCK`）。要用 Anthropic / OpenAI 直连或兼容端点（DeepSeek / OpenRouter / LiteLLM 等）看 [`SKILL.md` § LLM Provider](SKILL.md)。
 3. **日期范围 + 输出目录** —— 比如 "下载 2026 年第一季度的报销票据到 `~/invoices/2026-Q1`"，或者更宽松的 "上个季度的"，Agent 会翻成 `--start YYYY/MM/DD --end YYYY/MM/DD`。
 

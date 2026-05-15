@@ -16,7 +16,7 @@ output drift, platform format changes.
 
 ## Prerequisites
 
-1. Gmail OAuth token is valid (`~/.openclaw/credentials/gmail/token.json`
+1. Gmail OAuth token is valid (`~/.config/gmail/token.json`
    exists and the refresh token hasn't been revoked).  If unsure, run
    `python3 scripts/doctor.py` first.
 2. At least one LLM provider is configured.  `LLM_PROVIDER=bedrock`

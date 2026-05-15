@@ -27,8 +27,8 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 SKILL_DIR = SCRIPT_DIR.parent
 CORE_DIR = SCRIPT_DIR / "core"
 
-DEFAULT_CREDS = Path.home() / ".openclaw/credentials/gmail/credentials.json"
-DEFAULT_TOKEN = Path.home() / ".openclaw/credentials/gmail/token.json"
+DEFAULT_CREDS = Path.home() / ".config/gmail/credentials.json"
+DEFAULT_TOKEN = Path.home() / ".config/gmail/token.json"
 OCR_CACHE_DIR = Path.home() / ".cache/gmail-invoice-downloader/ocr"
 
 

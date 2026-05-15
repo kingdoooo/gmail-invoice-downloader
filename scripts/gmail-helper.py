@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Gmail API helper - search and list messages with token refresh."""
 import json
+import os
 import sys
 import urllib.parse
 import urllib.request
 import time
 
-CREDS_PATH = "/home/ubuntu/.openclaw/credentials/gmail/credentials.json"
-TOKEN_PATH = "/home/ubuntu/.openclaw/credentials/gmail/token.json"
+CREDS_PATH = os.path.expanduser("~/.config/gmail/credentials.json")
+TOKEN_PATH = os.path.expanduser("~/.config/gmail/token.json")
 
 def load_creds():
     with open(CREDS_PATH) as f:
