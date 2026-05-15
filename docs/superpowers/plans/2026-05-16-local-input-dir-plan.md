@@ -16,15 +16,20 @@
 |------|--------|---------------|
 | `scripts/download-invoices.py` | Modify | argparse + validation + `_run_local_dir_mode()` + dispatch in `main()` |
 | `scripts/postprocess.py` | Modify | `print_openclaw_summary()` title for local mode |
+| `scripts/expense_data_writer.py` | Modify | `_normalize_iso_date(None)` → `None` (was `"?"`) |
 | `tests/test_local_input_dir.py` | Create | All tests for the new feature |
 
 ## Key Design Decisions
 
-1. `_run_local_dir_mode()` is a standalone function (like `_run_postprocess_only()`) — it does NOT call `_run_postprocess_only()` internally. Reason: the scan+copy logic is new, the `say()` banner is different, and we need `source_path` in synthetic records. Duplicating the Step 6-10 body (~60 lines) is acceptable — it avoids entangling the two modes.
+1. `_run_local_dir_mode()` is a standalone function (like `_run_postprocess_only()`) — it does NOT call `_run_postprocess_only()` internally. Reason: the scan+copy logic is new, the `say()` banner is different, and we need `source_path` in synthetic records. Duplicating the Step 6-10 body (~60 lines) is acceptable for now — it avoids entangling the two modes. Extracting a shared pipeline function is recorded as tech debt (see Out of Scope). To minimize divergence, `say()` `stdout` kwarg usage mirrors `_run_postprocess_only()` exactly.
 
-2. `write_report_md()` receives a new `mode` kwarg (`"gmail"` default, `"local"`). When `mode="local"`, the header says "本地发票处理报告" and shows `--input-dir` path instead of Gmail date range. The IGNORED + learned_exclusions CTA sections are suppressed.
+2. `write_report_md()` receives a new `mode` kwarg (`"gmail"` default, `"local"`). When `mode="local"`, the header says "本地发票处理报告" and shows `--input-dir` path instead of Gmail date range. The IGNORED learned_exclusions CTA section is suppressed (IGNORED listing itself still shown). A Gmail-mode header regression test (Task 4 Step 3) guards against accidental breakage.
 
 3. `print_openclaw_summary()` receives a new `mode` kwarg (`"gmail"` default, `"local"`). When `mode="local"`, the title line says "本地发票处理简报" instead of date-range-based title, and the empty-results message references the input directory.
+
+4. **`followlinks=False`** in `_scan_pdf_dir` — avoids infinite loops on symlink cycles. Users whose invoices are behind symlinks can copy them to the input directory first.
+
+5. **`date_range=(None, None)`** when no OCR dates are found. `_normalize_iso_date` is patched to return `None` for `None` input (serialized as JSON `null`). Display-facing functions receive `("?", "?")` via a separate `date_range_for_display` variable — keeping JSON clean while UI stays readable.
 
 ---
 
@@ -84,7 +89,8 @@ class TestScanPdfDir:
         result = cli_module._scan_pdf_dir(str(tmp_path))
         assert result == []
 
-    def test_follows_symlinks(self, cli_module, tmp_path):
+    def test_symlinks_not_followed(self, cli_module, tmp_path):
+        """Symlinks are NOT followed to avoid infinite loops on cyclic links."""
         real_dir = tmp_path / "real"
         real_dir.mkdir()
         (real_dir / "c.pdf").write_bytes(b"%PDF-1.4 test")
@@ -92,7 +98,9 @@ class TestScanPdfDir:
         link.symlink_to(real_dir)
 
         result = cli_module._scan_pdf_dir(str(tmp_path))
-        assert len(result) == 2  # found via both real/ and link/
+        # Only the real dir's PDF is found; symlinked dir is skipped
+        assert len(result) == 1
+        assert os.path.basename(result[0]) == "c.pdf"
 ```
 
 - [ ] **Step 2: Run test to verify it fails**
@@ -109,10 +117,10 @@ def _scan_pdf_dir(input_dir: str) -> list[str]:
     """Recursively collect all PDF files under *input_dir*.
 
     Returns absolute paths. Case-insensitive extension match (.pdf, .PDF, .Pdf).
-    Symlinks are followed (os.walk default with followlinks=True).
+    Symlinks are NOT followed (prevents infinite loops on cyclic links).
     """
     found = []
-    for dirpath, _dirs, filenames in os.walk(input_dir, followlinks=True):
+    for dirpath, _dirs, filenames in os.walk(input_dir):
         for fn in filenames:
             if fn.lower().endswith(".pdf"):
                 found.append(os.path.join(dirpath, fn))
@@ -622,7 +630,7 @@ def _run_local_dir_mode(
 
     # --- Step 6: OCR ---
     if use_llm and records:
-        say("\n--- Step 6: LLM OCR + classify + plausibility ---")
+        say("\n--- Step 6: LLM OCR + classify + plausibility ---", stdout=False)
         t0 = time.time()
         try:
             analyses = analyze_pdf_batch(
@@ -635,10 +643,12 @@ def _run_local_dir_mode(
             print(f"\nREMEDIATION: {e}", file=sys.stderr)
             log.close()
             return EXIT_LLM_CONFIG
-        say(f"  OCR done for {len(analyses)} files in {time.time()-t0:.1f}s")
+        say(f"  OCR done for {len(analyses)} files in {time.time()-t0:.1f}s",
+            stdout=False)
+        say(f"✓ OCR: {len(analyses)}/{len(records)}")
 
         # --- Step 7: rename by OCR ---
-        say("\n--- Step 7: rename files by OCR ---")
+        say("\n--- Step 7: rename files by OCR ---", stdout=False)
         renamed = 0
         for rec in records:
             analysis = analyses.get(rec.get("path")) or {}
@@ -647,15 +657,15 @@ def _run_local_dir_mode(
             new_name = os.path.basename(rec.get("path", ""))
             if new_name != old_name:
                 renamed += 1
-        say(f"  renamed {renamed}/{len(records)} files")
+        say(f"  renamed {renamed}/{len(records)} files", stdout=False)
     else:
-        say("\n--- Step 6+7: skipped (LLM disabled or no PDFs) ---")
+        say("\n--- Step 6+7: skipped (LLM disabled or no PDFs) ---", stdout=False)
         for rec in records:
             rec["category"] = "UNPARSED"
             rec["ocr"] = None
 
     # --- Step 8: matching ---
-    say("\n--- Step 8: matching ---")
+    say("\n--- Step 8: matching ---", stdout=False)
     matching_result = do_all_matching(records)
 
     # --- Step 8.5: aggregation ---
@@ -678,7 +688,7 @@ def _run_local_dir_mode(
     if ocr_dates:
         date_range_display = (min(ocr_dates), max(ocr_dates))
     else:
-        date_range_display = ("?", "?")
+        date_range_display = (None, None)
 
     # --- Step 9.-1: expense_data.json ---
     expense_data_path = os.path.join(output_dir, "expense_data.json")
@@ -709,6 +719,12 @@ def _run_local_dir_mode(
         run_end_date=None,
     )
 
+    # For report/summary display, None dates become "?"
+    date_range_for_display = (
+        date_range_display[0] or "?",
+        date_range_display[1] or "?",
+    )
+
     # --- Step 9a: 下载报告.md ---
     report_path = os.path.join(output_dir, "下载报告.md")
     write_report_md(
@@ -717,7 +733,7 @@ def _run_local_dir_mode(
         failed=[],
         skipped=[],
         matching_result=matching_result,
-        date_range=date_range_display,
+        date_range=date_range_for_display,
         iteration=1,
         supplemental=False,
         aggregation=aggregation,
@@ -764,7 +780,7 @@ def _run_local_dir_mode(
         md_path=report_path,
         log_path=log_path,
         missing_status=missing_payload["recommended_next_action"],
-        date_range=date_range_display,
+        date_range=date_range_for_display,
         writer=say,
         ignored_records=ignored_records,
         mode="local",
@@ -789,15 +805,30 @@ def _run_local_dir_mode(
     return EXIT_OK
 ```
 
-- [ ] **Step 4: Run test to verify it passes**
+- [ ] **Step 4: Patch `_normalize_iso_date` in `expense_data_writer.py` to handle `None`**
+
+The existing `_normalize_iso_date(None)` returns `"?"`. For local mode with no OCR dates,
+we pass `(None, None)` as date_range. The JSON should have `[null, null]`, not `["?", "?"]`.
+
+In `scripts/expense_data_writer.py`, change `_normalize_iso_date` (line 58):
+
+```python
+def _normalize_iso_date(s: Optional[str]) -> Optional[str]:
+    """Normalize YYYY/MM/DD → YYYY-MM-DD. None → None (JSON null)."""
+    if s is None:
+        return None
+    return s.replace("/", "-")
+```
+
+- [ ] **Step 5: Run test to verify it passes**
 
 Run: `python3 -m pytest tests/test_local_input_dir.py::TestRunLocalDirMode -v`
 Expected: FAIL — `write_report_md` and `print_openclaw_summary` don't accept `mode`/`input_dir_path` yet. That's Task 4.
 
-- [ ] **Step 5: Commit (partial — pipeline wired up, mode args pending)**
+- [ ] **Step 6: Commit (partial — pipeline wired up, mode args pending)**
 
 ```bash
-git add scripts/download-invoices.py tests/test_local_input_dir.py
+git add scripts/download-invoices.py scripts/expense_data_writer.py tests/test_local_input_dir.py
 git commit -m "feat: implement _run_local_dir_mode (scan, copy, pipeline Steps 6-10)"
 ```
 
@@ -838,7 +869,7 @@ Replace the header block (lines 523-529):
         lines.append("# 本地发票处理报告\n")
         lines.append(f"**数据来源**：本地目录 `{input_dir_path}`  ")
         lines.append(f"**PDF 数量**：{len(downloaded_all)} 份  ")
-        if date_range[0] != "?" and date_range[1] != "?":
+        if date_range[0] not in ("?", None) and date_range[1] not in ("?", None):
             lines.append(f"**发票日期范围**：{date_range[0]} → {date_range[1]}（OCR 推导）  ")
     else:
         lines.append("# Gmail 发票下载报告\n")
@@ -926,17 +957,49 @@ Update the supplemental suggestion (around line 1296-1302): wrap in `if mode != 
                f"--output {os.path.abspath(output_dir)} --query \"<关键词>\"`")
 ```
 
-- [ ] **Step 3: Run integration tests**
+- [ ] **Step 3: Add Gmail-mode report header regression test**
 
-Run: `python3 -m pytest tests/test_local_input_dir.py::TestRunLocalDirMode -v`
-Expected: 3 passed
+Append to `tests/test_local_input_dir.py`:
 
-- [ ] **Step 4: Run full test suite**
+```python
+class TestGmailModeReportRegression:
+    """Ensure adding mode kwarg to write_report_md doesn't break Gmail output."""
+
+    def test_gmail_mode_header_unchanged(self, cli_module, tmp_path):
+        """Default mode='gmail' produces identical header to pre-change behavior."""
+        import postprocess
+        report_path = str(tmp_path / "report.md")
+        # Minimal matching_result with all required keys
+        matching_result = {
+            "hotel": {"matched": [], "unmatched_invoices": [], "unmatched_folios": []},
+            "ridehailing": {"matched": [], "unmatched_invoices": [], "unmatched_receipts": []},
+            "meal": [], "train": [], "taxi": [], "mobile": [], "tolls": [],
+            "unknown": [], "unparsed": [], "dedup_removed": [],
+        }
+        cli_module.write_report_md(
+            report_path,
+            downloaded_all=[], failed=[], skipped=[],
+            matching_result=matching_result,
+            date_range=("2026/01/01", "2026/04/01"),
+            iteration=1, supplemental=False,
+        )
+        content = open(report_path).read()
+        assert content.startswith("# Gmail 发票下载报告\n")
+        assert "**日期范围**：2026/01/01 → 2026/04/01" in content
+        assert "本地" not in content
+```
+
+- [ ] **Step 4: Run integration tests**
+
+Run: `python3 -m pytest tests/test_local_input_dir.py::TestRunLocalDirMode tests/test_local_input_dir.py::TestGmailModeReportRegression -v`
+Expected: 4 passed
+
+- [ ] **Step 6: Run full test suite**
 
 Run: `python3 -m pytest tests/ -q`
 Expected: All tests pass. Existing callers of `write_report_md` and `print_openclaw_summary` use defaults (`mode="gmail"`) so they are unaffected.
 
-- [ ] **Step 5: Commit**
+- [ ] **Step 7: Commit**
 
 ```bash
 git add scripts/download-invoices.py scripts/postprocess.py tests/test_local_input_dir.py
@@ -1010,5 +1073,6 @@ git commit -m "test: add --no-llm coverage for local-dir mode"
 
 ## Out of Scope (Deferred)
 
+- **Extract shared Step 6-10 pipeline function**: `_run_postprocess_only()`, `_run_local_dir_mode()`, and `main()` all duplicate the OCR→match→deliverables sequence. A shared `_run_postprocess_pipeline(records, ...)` would reduce divergence risk. Logged as tech debt — do in a dedicated refactor PR, not mixed into this feature.
 - **SKILL.md documentation update**: Should be done after the feature is verified working.
 - **`--supplemental` for local mode**: Could be added later if users want to re-run with additional PDFs.
