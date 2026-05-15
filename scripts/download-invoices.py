@@ -508,6 +508,8 @@ def write_report_md(
     aggregation=None,
     out_of_range_items=None,   # v5.5 — skipped cross-quarter items
     ignored_records=None,      # v5.7 Unit 4 — IGNORED records for §已忽略 + CTA
+    mode: str = "gmail",
+    input_dir_path: str | None = None,
 ):
     """Emit 下载报告.md reflecting v5.3 matching (P1/P2/P3 + ride-hailing + unparsed)
     and supplemental loop context.
@@ -522,8 +524,15 @@ def write_report_md(
         return sum(1 for d in valid if d.get("category") == cat)
 
     lines = []
-    lines.append("# Gmail 发票下载报告\n")
-    lines.append(f"**日期范围**：{date_range[0]} → {date_range[1]}  ")
+    if mode == "local":
+        lines.append("# 本地发票处理报告\n")
+        lines.append(f"**数据来源**：本地目录 `{input_dir_path}`  ")
+        lines.append(f"**PDF 数量**：{len(downloaded_all)} 份  ")
+        if date_range[0] not in ("?", None) and date_range[1] not in ("?", None):
+            lines.append(f"**发票日期范围**：{date_range[0]} → {date_range[1]}（OCR 推导）  ")
+    else:
+        lines.append("# Gmail 发票下载报告\n")
+        lines.append(f"**日期范围**：{date_range[0]} → {date_range[1]}  ")
     lines.append(f"**生成时间**：{now.strftime('%Y-%m-%d %H:%M:%S')} CST  ")
     lines.append(f"**轮次**：iteration={iteration}  "
                  f"{'(supplemental 补搜)' if supplemental else '(initial)'}  ")
@@ -775,7 +784,7 @@ def write_report_md(
                 continue
             domain_counts[domain] = domain_counts.get(domain, 0) + 1
 
-        if domain_counts:
+        if domain_counts and mode != "local":
             lines.append(
                 "💡 下次避免 OCR 成本：可把这些 sender 加到 "
                 "`learned_exclusions.json`\n"

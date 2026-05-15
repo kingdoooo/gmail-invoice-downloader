@@ -195,6 +195,8 @@ class TestRunLocalDirMode:
             return result
 
         monkeypatch.setattr(postprocess, "analyze_pdf_batch", fake_analyze)
+        # Also patch the name in the CLI module (from-import binds a local ref)
+        monkeypatch.setattr("download_invoices_cli.analyze_pdf_batch", fake_analyze)
 
     def _invoke(self, cli_module, monkeypatch, argv):
         monkeypatch.setattr(sys, "argv", ["download-invoices.py"] + argv)
@@ -232,9 +234,11 @@ class TestRunLocalDirMode:
         import json
         ed = json.loads((out / "expense_data.json").read_text())
         assert ed["data_source"] == "local"
-        # PDFs were copied
-        assert (out / "pdfs" / "hotel_invoice.pdf").exists()
-        assert (out / "pdfs" / "meal.pdf").exists()
+        # PDFs were copied (rename_by_ocr may rename them, so check count)
+        pdf_dir = out / "pdfs"
+        assert pdf_dir.exists()
+        pdfs_in_output = list(pdf_dir.glob("*.pdf"))
+        assert len(pdfs_in_output) == 2
 
     def test_report_shows_local_mode_header(self, cli_module, monkeypatch, tmp_path):
         """Report header says '本地发票处理报告' not 'Gmail'."""
@@ -269,4 +273,32 @@ class TestRunLocalDirMode:
             "--output", str(out),
             "--skip-preflight",
         ])
-        assert (out / "pdfs" / "deep.pdf").exists()
+        pdf_dir = out / "pdfs"
+        assert pdf_dir.exists()
+        pdfs_in_output = list(pdf_dir.glob("*.pdf"))
+        assert len(pdfs_in_output) == 1
+
+
+class TestGmailModeReportRegression:
+    """Ensure adding mode kwarg to write_report_md doesn't break Gmail output."""
+
+    def test_gmail_mode_header_unchanged(self, cli_module, tmp_path):
+        """Default mode='gmail' produces identical header to pre-change behavior."""
+        report_path = str(tmp_path / "report.md")
+        matching_result = {
+            "hotel": {"matched": [], "unmatched_invoices": [], "unmatched_folios": []},
+            "ridehailing": {"matched": [], "unmatched_invoices": [], "unmatched_receipts": []},
+            "meal": [], "train": [], "taxi": [], "mobile": [], "tolls": [],
+            "unknown": [], "unparsed": [], "dedup_removed": [],
+        }
+        cli_module.write_report_md(
+            report_path,
+            downloaded_all=[], failed=[], skipped=[],
+            matching_result=matching_result,
+            date_range=("2026/01/01", "2026/04/01"),
+            iteration=1, supplemental=False,
+        )
+        content = open(report_path).read()
+        assert content.startswith("# Gmail 发票下载报告\n")
+        assert "**日期范围**：2026/01/01 → 2026/04/01" in content
+        assert "本地" not in content

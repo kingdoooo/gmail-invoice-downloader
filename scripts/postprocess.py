@@ -1197,6 +1197,8 @@ def print_openclaw_summary(
     date_range: Tuple[str, str],
     writer: Callable[[str], None] = print,
     ignored_records=None,  # v5.8 Unit B (replaces ignored_count)
+    mode: str = "gmail",
+    input_dir_path: Optional[str] = None,
 ) -> None:
     """Render a ≤20-line summary to stdout (and optionally run.log via writer).
 
@@ -1230,15 +1232,23 @@ def print_openclaw_summary(
     unmatched_any = any(v > 0 for v in unmatched.values())
     has_rows = bool(aggregation["rows"])
 
-    # R16b: empty Gmail search — no rows, no unmatched warnings.
+    # R16b: empty result — no rows, no unmatched warnings.
     if voucher_count == 0 and not unmatched_any and not has_rows:
-        writer(
-            f"ℹ️ 本次未下载到凭证 — 日期范围：{date_range[0]} → {date_range[1]}"
-        )
-        writer(
-            "   可能原因：关键词未覆盖 / 日期区间无邮件 / "
-            "learned_exclusions.json 过滤过严"
-        )
+        if mode == "local":
+            writer(
+                f"ℹ️ 本次未识别到有效凭证 — 输入目录：{input_dir_path}"
+            )
+            writer(
+                "   可能原因：目录中的 PDF 非发票 / OCR 提取失败"
+            )
+        else:
+            writer(
+                f"ℹ️ 本次未下载到凭证 — 日期范围：{date_range[0]} → {date_range[1]}"
+            )
+            writer(
+                "   可能原因：关键词未覆盖 / 日期区间无邮件 / "
+                "learned_exclusions.json 过滤过严"
+            )
         writer(f"   检查：{os.path.abspath(log_path)}")
         writer(CHAT_MESSAGE_END_SENTINEL)
         return
@@ -1247,7 +1257,10 @@ def print_openclaw_summary(
     dagger = " †" if low["count"] > 0 else ""
 
     # 1. Title
-    writer(f"### 发票下载简报 — {date_range[0]} → {date_range[1]}")
+    if mode == "local":
+        writer(f"### 本地发票处理简报")
+    else:
+        writer(f"### 发票下载简报 — {date_range[0]} → {date_range[1]}")
     # 2. Blank
     writer("\u200b")
     # 3. Grand total
@@ -1293,13 +1306,16 @@ def print_openclaw_summary(
     if missing_status == "stop":
         writer("👉 下一步：可以提交报销 — 打开上面 zip")
     elif missing_status == "run_supplemental":
-        abs_out = os.path.abspath(output_dir)
-        writer("👉 下一步：建议补搜 —")
-        writer(
-            f"    python3 scripts/download-invoices.py --supplemental "
-            f"--start {date_range[0]} --end {date_range[1]} "
-            f"--output {shlex.quote(abs_out)}"
-        )
+        if mode != "local":
+            abs_out = os.path.abspath(output_dir)
+            writer("👉 下一步：建议补搜 —")
+            writer(
+                f"    python3 scripts/download-invoices.py --supplemental "
+                f"--start {date_range[0]} --end {date_range[1]} "
+                f"--output {shlex.quote(abs_out)}"
+            )
+        else:
+            writer("👉 下一步：需人工核查 — 部分发票未匹配到对应凭证")
     else:  # ask_user
         writer(f"👉 下一步：需人工核查 — 见 {abs_md} 末尾「⚠️ 需人工核查」区")
     # 9.5. v5.8 Unit B: IGNORED summary — totals-by-currency + top sender + CTA.
