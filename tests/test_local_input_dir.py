@@ -302,3 +302,32 @@ class TestGmailModeReportRegression:
         assert content.startswith("# Gmail 发票下载报告\n")
         assert "**日期范围**：2026/01/01 → 2026/04/01" in content
         assert "本地" not in content
+
+
+class TestLocalDirNoLlm:
+    def _make_fake_pdf(self, path):
+        path.write_bytes(b"%PDF-1.4 fake")
+
+    def _invoke(self, cli_module, monkeypatch, argv):
+        monkeypatch.setattr(sys, "argv", ["download-invoices.py"] + argv)
+        try:
+            cli_module.main()
+        except SystemExit as se:
+            return int(se.code) if se.code is not None else 0
+        return 0
+
+    def test_no_llm_produces_unparsed(self, cli_module, monkeypatch, tmp_path):
+        src = tmp_path / "invoices"
+        src.mkdir()
+        self._make_fake_pdf(src / "test.pdf")
+        out = tmp_path / "output"
+
+        code = self._invoke(cli_module, monkeypatch, [
+            "--input-dir", str(src),
+            "--output", str(out),
+            "--no-llm",
+            "--skip-preflight",
+        ])
+        assert code == 5  # EXIT_PARTIAL — all UNPARSED
+        report = (out / "下载报告.md").read_text()
+        assert "本地发票处理报告" in report
