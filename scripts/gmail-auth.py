@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Gmail API OAuth2 authorization - run once to get refresh token."""
 import json
+import os
 import sys
 import urllib.parse
 import urllib.request
 
-CREDS_PATH = "/home/ubuntu/.openclaw/credentials/gmail/credentials.json"
-TOKEN_PATH = "/home/ubuntu/.openclaw/credentials/gmail/token.json"
+CREDS_PATH = os.path.expanduser("~/.config/gmail/credentials.json")
+TOKEN_PATH = os.path.expanduser("~/.config/gmail/token.json")
 SCOPES = "https://www.googleapis.com/auth/gmail.readonly"
 
 with open(CREDS_PATH) as f:

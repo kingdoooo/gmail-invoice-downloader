@@ -395,7 +395,7 @@ Origin doc: `docs/brainstorms/2026-05-01-skill-compliance-and-evals-requirements
 | Unit 3 Mock seam 选错，测试和真实行为偏离 | 选 `_api_get` 是最窄切面，且 `test_postprocess.py:1223-1225` 已经验证过 `monkeypatch.setattr(postprocess, ...)` 工作。Unit 3 的 R12 还会真跑一遍 `zip_output` 到 tmp_path，集成层再过一道 |
 | Unit 1 description 精简过头，Agent 触发率下降 | R1 要求保留**所有**触发关键词（发票/invoice/水单/报销/收据）和三条 Use when 场景。只移平台枚举。如果不放心，未来可跑 `run_loop.py` description optimizer 做 A/B 量化 |
 | Unit 4 runbook 没人真的跑 | 放到 CLAUDE.md 的"Common commands"段里，加日历提醒。可接受"跑或不跑是用户选择"——runbook 的价值是失败时有 checklist，而非强制执行 |
-| 季度 smoke 依赖 `~/.openclaw/credentials/gmail/token.json` 长期有效 | Google refresh token 默认无过期，除非 6 个月无活动或 scope 改变。runbook 已列 exit 2 → `gmail-auth.py` 排查流程 |
+| 季度 smoke 依赖 `~/.config/gmail/token.json` 长期有效 | Google refresh token 默认无过期，除非 6 个月无活动或 scope 改变。runbook 已列 exit 2 → `gmail-auth.py` 排查流程 |
 
 ## Documentation / Operational Notes
 

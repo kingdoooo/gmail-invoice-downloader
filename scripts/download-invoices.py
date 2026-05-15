@@ -27,7 +27,7 @@ Supplemental mode (loop to fill gaps):
     python3 download-invoices.py --supplemental --start ... --end ... \\
         --output ./out --query "水单 OR folio 万豪"
 
-Defaults to credentials at ~/.openclaw/credentials/gmail/{credentials,token}.json.
+Defaults to credentials at ~/.config/gmail/{credentials,token}.json.
 LLM: defaults to Bedrock (IAM role / instance profile). Override with
 LLM_PROVIDER=anthropic + ANTHROPIC_API_KEY, or --no-llm to skip OCR entirely.
 
@@ -102,8 +102,8 @@ class GmailQuotaError(Exception):
 
 CST = datetime.timezone(datetime.timedelta(hours=8))
 SKILL_DIR = os.path.dirname(SCRIPT_DIR)
-DEFAULT_CREDS = os.path.expanduser("~/.openclaw/credentials/gmail/credentials.json")
-DEFAULT_TOKEN = os.path.expanduser("~/.openclaw/credentials/gmail/token.json")
+DEFAULT_CREDS = os.path.expanduser("~/.config/gmail/credentials.json")
+DEFAULT_TOKEN = os.path.expanduser("~/.config/gmail/token.json")
 
 INVOICE_KEYWORDS = (
     "发票 OR invoice OR 水单 OR receipt OR folio OR \"e-folio\" "
