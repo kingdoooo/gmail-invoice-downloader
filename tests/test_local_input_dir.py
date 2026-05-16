@@ -109,6 +109,32 @@ class TestCopyPdfsFlat:
         assert dest_names == ["same.pdf", "same_1.pdf", "same_2.pdf"]
 
 
+    def test_suffix_does_not_collide_with_existing_name(self, cli_module, tmp_path):
+        """Generated _1 suffix must not overwrite an original file named _1."""
+        src = tmp_path / "src"
+        dst = tmp_path / "dst"
+        dst.mkdir()
+        (src / "a").mkdir(parents=True)
+        (src / "b").mkdir(parents=True)
+        (src / "a" / "report.pdf").write_bytes(b"%PDF-a")
+        (src / "b" / "report.pdf").write_bytes(b"%PDF-b")
+        (src / "report_1.pdf").write_bytes(b"%PDF-orig1")
+
+        paths = sorted([
+            str(src / "a" / "report.pdf"),
+            str(src / "b" / "report.pdf"),
+            str(src / "report_1.pdf"),
+        ])
+        mapping = cli_module._copy_pdfs_flat(paths, str(src), str(dst))
+        dest_names = sorted(m["dest_basename"] for m in mapping)
+        # All three files get distinct names; report_1.pdf is NOT overwritten
+        assert len(dest_names) == 3
+        assert len(set(dest_names)) == 3
+        # All files exist on disk
+        for m in mapping:
+            assert os.path.isfile(m["dest_path"])
+
+
 class TestArgparseMutualExclusion:
     """--input-dir is mutually exclusive with Gmail-specific flags."""
 

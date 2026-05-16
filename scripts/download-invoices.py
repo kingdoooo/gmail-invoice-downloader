@@ -942,18 +942,18 @@ def _copy_pdfs_flat(
 
     Returns a list of dicts: {source_abs, source_rel, dest_basename, dest_path}.
     """
-    used: dict[str, int] = {}  # lowercase basename -> next suffix
+    taken: set[str] = set()  # all assigned dest basenames (lowercase)
     mapping = []
     for src_abs in pdf_paths:
         base = os.path.basename(src_abs)
         stem, ext = os.path.splitext(base)
-        key = base.lower()
-        if key in used:
-            new_base = f"{stem}_{used[key]}{ext}"
-            used[key] += 1
-        else:
-            new_base = base
-            used[key] = 1
+        new_base = base
+        if new_base.lower() in taken:
+            counter = 1
+            while f"{stem}_{counter}{ext}".lower() in taken:
+                counter += 1
+            new_base = f"{stem}_{counter}{ext}"
+        taken.add(new_base.lower())
         dest_path = os.path.join(dest_dir, new_base)
         shutil.copy2(src_abs, dest_path)
         mapping.append({
