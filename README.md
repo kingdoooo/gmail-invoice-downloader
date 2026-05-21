@@ -2,7 +2,7 @@
 
 批量下载 Gmail 里的报销票据，自动 OCR、配对、出交付物。覆盖中国境内酒店住宿（发票 + 水单）、餐饮、网约车（发票 + 行程单）、话费等常见报销场景，一条命令跑完 10 步 pipeline。
 
-面向用 OpenClaw 等 Agent 做报销自动化的开发者，也可以当独立 CLI 单独用。
+支持多种 AI Agent（OpenClaw、Quick 等）做报销自动化的开发者，也可以当独立 CLI 单独用。
 
 > 目前只附带 Gmail OAuth 配置指南。下载 + OCR + 匹配 + 报告这套后半段跟邮件源解耦 —— 只要另一个邮箱（Outlook、Lark Mail、企业邮箱 IMAP 等）能通过 API / connector 拿到附件和正文，改一个 `GmailClient` 实现就能复用。
 

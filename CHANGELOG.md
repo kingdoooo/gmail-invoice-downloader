@@ -8,9 +8,9 @@
 
 - **feat(prompts):** OCR 通用字段表新增 `currency` 字段（ISO-4217，默认 CNY）；3 段 example JSON 各加 `"currency": "CNY"` 锚定 LLM 输出（Unit A.1）。
 - **feat(llm_ocr):** `extract_from_bytes` 出口 defensive fill `currency=CNY`，含老 cache 命中路径（Unit A.2）。cache key 不含 prompt，老 cache 仍命中；`"currency"` 字段由出口兜底保证存在。
-- **feat(postprocess):** 顶层加 `_CURRENCY_SYMBOLS` + `currency_symbol()` 查表（CNY/USD/EUR/GBP/JPY/HKD，未知码 `"{CODE} "` fallback）（Unit A.3）。`_ignored_summary()` helper 聚合 IGNORED 记录成 `(totals_by_currency, top_domain, top_count)`（Unit B.1）。`print_openclaw_summary` 参数 `ignored_count: int` → `ignored_records: list[dict] | None`；摘要 IGNORED 行换成 2 行"总金额 + 主 sender + 回复 CTA"，多币种 `/` 分隔字母序，`top_domain="未知发件人"` 时省 CTA（Unit B.2）。
+- **feat(postprocess):** 顶层加 `_CURRENCY_SYMBOLS` + `currency_symbol()` 查表（CNY/USD/EUR/GBP/JPY/HKD，未知码 `"{CODE} "` fallback）（Unit A.3）。`_ignored_summary()` helper 聚合 IGNORED 记录成 `(totals_by_currency, top_domain, top_count)`（Unit B.1）。`print_agent_summary` 参数 `ignored_count: int` → `ignored_records: list[dict] | None`；摘要 IGNORED 行换成 2 行"总金额 + 主 sender + 回复 CTA"，多币种 `/` 分隔字母序，`top_domain="未知发件人"` 时省 CTA（Unit B.2）。
 - **feat(report):** `write_report_md` §已忽略 渲染从硬编 `¥` 切 `currency_symbol()`，USD 账单现在正确显示 `$10.00`（Unit A.4）。
-- **feat(contract):** `main()` 新增守门分支 —— 非 `--supplemental` 初运行 + `recommended_next_action=="run_supplemental"` → stderr 打 `AGENT_HINT: run_supplemental ...` + `REMEDIATION: ...` + `sys.exit(EXIT_PARTIAL)`；跳过 `print_openclaw_summary`，不发哨兵不发附件。补搜那次仍发哨兵（防 max_iterations 用户沉默）。exit 5 复用，不加 exit 6 —— 子语义由 stderr 哨兵表达。`REMEDIATION:` 与 `AGENT_HINT:` 成对出现，保障 CLAUDE.md 既有"每次非零退出必有 REMEDIATION:"合约不破（Unit C.1）。
+- **feat(contract):** `main()` 新增守门分支 —— 非 `--supplemental` 初运行 + `recommended_next_action=="run_supplemental"` → stderr 打 `AGENT_HINT: run_supplemental ...` + `REMEDIATION: ...` + `sys.exit(EXIT_PARTIAL)`；跳过 `print_agent_summary`，不发哨兵不发附件。补搜那次仍发哨兵（防 max_iterations 用户沉默）。exit 5 复用，不加 exit 6 —— 子语义由 stderr 哨兵表达。`REMEDIATION:` 与 `AGENT_HINT:` 成对出现，保障 CLAUDE.md 既有"每次非零退出必有 REMEDIATION:"合约不破（Unit C.1）。
 - **docs(SKILL):** 更新 4 节（§Exit Codes / §Presenting Results / §Invariants / §Loop Playbook）+ 新增 §User Reply Conventions + §Lessons Learned v5.8（Unit C.2）。§User Reply Conventions 规范 "加 `<domain>`" 用户回复 → Agent 在 `<skill_dir>/learned_exclusions.json` 追加 `{"rule": "-from:<domain>", "reason": "user approved", "confirmed": "<YYYY-MM-DD>"}` 到 `exclusions: []` 数组；只在最近一次转发的摘要含 CTA 时触发（防止 Agent 对无关消息误操作）。
 - **test(suite):** 318 passed（v5.7.2 为 292，+26 新测试）。新增 `TestCurrencyPromptContract` / `TestCurrencyDefensiveFill` / `TestCurrencySymbolTable` / `TestIgnoredSummaryHelper` / `TestIgnoredMdRenderingCurrency` / `TestPrintOpenClawSummary::test_ignored_line_*`（6 个新 method）/ `TestRunSupplementalSilence`。
 
@@ -30,7 +30,7 @@
 ### 升级备注
 
 - 开发阶段单用户，不主动清 `~/.cache/gmail-invoice-downloader/ocr/`。老 cache 自动被 defensive fill 兜底成 `currency=CNY`，不会崩溃；只有 pre-v5.8 的 IGNORED Anthropic cache 命中时会继续显示 `¥`。下次同一 PDF 重新跑（或手工 `rm` 对应 cache 条目）即正确。
-- `print_openclaw_summary` 的 `ignored_count: int` kwarg 已移除，改为 `ignored_records: list[dict] | None`。所有 in-repo call sites 本次都一并更新，外部 vendoring 本 skill 的调用方需要同步迁移。
+- `print_agent_summary` 的 `ignored_count: int` kwarg 已移除，改为 `ignored_records: list[dict] | None`。所有 in-repo call sites 本次都一并更新，外部 vendoring 本 skill 的调用方需要同步迁移。
 
 ## v5.7.2 — output_dir preflight + Agent 新目录指引 (2026-05-03)
 
@@ -79,7 +79,7 @@
 - **feat(classify):** `scripts/core/classify.py::classify_invoice` 双改（Unit 1）：fallthrough 出口从 `'UNKNOWN'` 改为 `'IGNORED'`；`is_hotel_folio_by_doctype` 命中后 narrow gate 要求 **≥2 of {hotelName, confirmationNo, internalCodes, roomNumber}** — 故意**不含** `balance`（Stripe / Termius "Amount due / Amount paid" 语义冲突）、**不含** `arrivalDate / departureDate`（由 prompt 层约束）。`is_hotel_folio_by_fields` 3-choose-2 强特征路径不动。
 - **feat(download):** `classify_email` 返回 dict 新增 `sender_email`（bare lowercase）；三个 `download_*` 函数构造的 record 传递 `sender` + `sender_email`（Unit 2），供下游 IGNORED 重命名 + CTA 消费。
 - **feat(postprocess):** `rename_by_ocr` 新增第三条 IGNORED 分支（Unit 3）：`IGNORED_{sender_short}_{原名}.pdf`，`sender_short` 从邮件 `from` 域名取（`billing@termius.com` → `termius`，上限 20 字符），空时 `unknown`。`os.rename` OSError 时递归降级到 UNPARSED 分支，保持三路交付自洽。`CATEGORY_LABELS["IGNORED"] = "已忽略"`（`CATEGORY_ORDER` 故意不扩展，避免扰动 UNPARSED=99 不变量）。`main()` 和 `_run_postprocess_only` 在 `valid_records` 构造后切分 `ignored_records` / `reimbursable_records`，matching 和 aggregation 只看可报销记录。`build_aggregation` 入口新增防御性断言防止 IGNORED 泄漏。
-- **feat(report):** 下载报告末尾新增 `## 📭 已忽略的非报销票据 (N)` 节（Unit 4），逐行列出 sender + 金额；附加 `learned_exclusions.json` CTA 代码块，按 domain 聚合 `-from:xxx.com  # 已过滤 N 次`，sorted alphabetically。`print_openclaw_summary` 追加 `📭 已忽略 N 张非报销票据` 行（N=0 省略）。`zip_output` 排除 `IGNORED_*.pdf`（`UNPARSED_*.pdf` 仍然打包）。金额字段经 `float()` coerce，LLM 返回字符串（"120.00"）或 garbage 不会崩溃，不可识别值降级为"金额未识别"。
+- **feat(report):** 下载报告末尾新增 `## 📭 已忽略的非报销票据 (N)` 节（Unit 4），逐行列出 sender + 金额；附加 `learned_exclusions.json` CTA 代码块，按 domain 聚合 `-from:xxx.com  # 已过滤 N 次`，sorted alphabetically。`print_agent_summary` 追加 `📭 已忽略 N 张非报销票据` 行（N=0 省略）。`zip_output` 排除 `IGNORED_*.pdf`（`UNPARSED_*.pdf` 仍然打包）。金额字段经 `float()` coerce，LLM 返回字符串（"120.00"）或 garbage 不会崩溃，不可识别值降级为"金额未识别"。
 - **docs(SKILL):** 新增 `## Lessons Learned § v5.7` 条目（Unit 5）登记双层防御决策 + 明确「不要再做」清单 + 验证工具指引，防止下次 snapshot 同步 `~/reimbursement-helper/backend/agent/utils/` 时无声覆盖本地修改。
 - **chore(dev):** `scripts/dev/replay_classify.py` committed 作为回归工具——扫 `~/.cache/gmail-invoice-downloader/ocr/*.json` 跑旧 / 新 classify 差集，附带 sha256→pdf_path 反查（扫 `~/invoices/**/pdfs/*.pdf`）。差集含合法水单 → 固化到 `tests/fixtures/ocr/legitimate_folios/*.json` + 扩 `TestHotelFolioNarrowGate` 锁定。差集含 SaaS → 预期。
 - **test(suite):** 280 passed（v5.6 为 261，+19 新测试）：`TestPromptContract` / `TestClassifyIgnored` / `TestHotelFolioNarrowGate` / `TestSenderEmailPassthrough` / `TestRenameIgnoredBranch`（含 OSError 降级）/ `TestIgnoredCtaRendering`（含字符串金额崩溃回归）。
@@ -105,7 +105,7 @@
 
 ## v5.6 — Agent-delivered chat attachments + 可信消息原文 (2026-05-02)
 
-- **feat(postprocess):** `print_openclaw_summary` 现在在 stdout 每次产出 `CHAT_MESSAGE_START` / `CHAT_MESSAGE_END` 两条裸锚点行，包住给用户看的完整中文摘要（包括结尾的 "💡 发现不该报销的…" 提示）。Agent 必须原文转发两者之间的内容 — 不增、不删、不翻译、不挑重点。修复 v5.5 前"结尾提示常被 Agent 当装饰文字砍掉"的问题。
+- **feat(postprocess):** `print_agent_summary` 现在在 stdout 每次产出 `CHAT_MESSAGE_START` / `CHAT_MESSAGE_END` 两条裸锚点行，包住给用户看的完整中文摘要（包括结尾的 "💡 发现不该报销的…" 提示）。Agent 必须原文转发两者之间的内容 — 不增、不删、不翻译、不挑重点。修复 v5.5 前"结尾提示常被 Agent 当装饰文字砍掉"的问题。
 - **feat(postprocess):** R16a 非空路径在 `CHAT_MESSAGE_END` 之后额外输出单行 JSON `CHAT_ATTACHMENTS: {...}`，声明本次产出的三份交付物（zip + MD + CSV）。Agent 按 `files[]` 顺序（报销包 → 报告 → 明细）用当前 channel 原生消息工具（飞书 / Slack / Discord / WhatsApp / iMessage）作为附件上传到当前会话。Skill 本身 channel-agnostic，不依赖任何特定 IM SDK。
 - **feat(postprocess):** `zip_output` 失败时（DEC-6 降级）`CHAT_ATTACHMENTS` JSON 会跳过 zip 条目，但仍声明 MD + CSV — 附件发送不会因打包失败整体塌陷。
 - **docs(SKILL):** 新增 `## Presenting Results to the User` 顶层章节，文档化两条 sentinel 契约 + Agent Playbook（先转发摘要后上传附件；单个上传失败补警告行不中断；channel 不支持附件时降级为路径文本）。
@@ -122,7 +122,7 @@
 
 ### 升级备注
 
-- **无 schema 破坏性改动：** `missing.json` v1.0 schema、`REMEDIATION:` stderr 行、exit codes 的既有语义全部保持不变。`print_openclaw_summary` 签名未改。
+- **无 schema 破坏性改动：** `missing.json` v1.0 schema、`REMEDIATION:` stderr 行、exit codes 的既有语义全部保持不变。`print_agent_summary` 签名未改。
 - **现有 OpenClaw 部署：** 老版 Agent（不识别 sentinel）运行本版 Skill 不会崩 — 锚点和 JSON 行会作为普通输出出现在 stdout 里，看着像多了两行"杂讯"，但不影响 Skill 本身的功能。要获得"附件直接出现在聊天里"的体验，需要让 Agent 按本版 SKILL.md 新增章节的 Playbook 消费 sentinel。
 
 ## v5.5 — Agent-ready polish + OCR 校准 (2026-05-02)
