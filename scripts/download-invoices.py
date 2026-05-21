@@ -75,7 +75,7 @@ from postprocess import (  # noqa: E402
     currency_symbol,
     rename_by_ocr,
     do_all_matching,
-    print_openclaw_summary,
+    print_agent_summary,
     write_summary_csv,
     write_missing_json,
     zip_output,
@@ -605,7 +605,7 @@ def write_report_md(
         for cat in sorted(subtotals.keys(),
                           key=lambda c: CATEGORY_ORDER.get(c, 50)):
             # Count every row in this category — matches stdout (per_cat_counts
-            # in print_openclaw_summary) and the CSV detail section. Using the
+            # in print_agent_summary) and the CSV detail section. Using the
             # subtotal-only filter here would desync MD with the other two
             # writers for categories that contain an amount=None row.
             count = sum(1 for r in aggregation["rows"] if r.category == cat)
@@ -617,7 +617,7 @@ def write_report_md(
             f"| **总计** | {aggregation['voucher_count']} | "
             f"**¥{aggregation['grand_total']:.2f}** |"
         )
-        # R13 footnote — condition must match the OpenClaw message footnote
+        # R13 footnote — condition must match the agent summary footnote
         # (low_conf.count > 0) so CSV/MD/stdout stay in sync.
         low = aggregation["low_conf"]
         if low["count"] > 0:
@@ -1233,9 +1233,9 @@ def _run_local_dir_mode(
     except RuntimeError as e:
         say(f"zip skipped: {e}")
 
-    # --- Step 11: OpenClaw chat summary ---
+    # --- Step 11: agent chat summary ---
     say("")
-    print_openclaw_summary(
+    print_agent_summary(
         aggregation,
         output_dir=output_dir,
         zip_path=zip_path,
@@ -1538,12 +1538,12 @@ def _run_postprocess_only(
     except RuntimeError as e:
         say(f"⚠️  zip skipped: {e}")
 
-    # --- Step 11: OpenClaw chat summary (stdout + run.log). MUST be called
+    # --- Step 11: agent chat summary (stdout + run.log). MUST be called
     #     before log.close() — writer=say dual-writes to the still-open log.
     #     Mirrors main()'s Step 11 call so auto-probe rescues don't silently
     #     drop the v5.4 aggregated chat summary.
     say("")
-    print_openclaw_summary(
+    print_agent_summary(
         aggregation,
         output_dir=output_dir,
         zip_path=zip_path,
@@ -2561,9 +2561,9 @@ def _drive_oneshot(args) -> None:
         log.close()
         sys.exit(EXIT_PARTIAL)
 
-    # --- Step 11: OpenClaw chat summary ---
+    # --- Step 11: agent chat summary ---
     say("")
-    print_openclaw_summary(
+    print_agent_summary(
         aggregation,
         output_dir=output_dir,
         zip_path=zip_path,

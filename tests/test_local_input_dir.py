@@ -330,15 +330,15 @@ class TestGmailModeReportRegression:
         assert "本地" not in content
 
 
-class TestOpenClawSummaryLocalMode:
-    """Direct tests for print_openclaw_summary with mode='local'."""
+class TestAgentSummaryLocalMode:
+    """Direct tests for print_agent_summary with mode='local'."""
 
     @staticmethod
     def _capture(**kwargs):
-        from postprocess import print_openclaw_summary
+        from postprocess import print_agent_summary
         sink = []
         kwargs.setdefault("writer", lambda s: sink.append(s))
-        print_openclaw_summary(**kwargs)
+        print_agent_summary(**kwargs)
         return sink
 
     @staticmethod

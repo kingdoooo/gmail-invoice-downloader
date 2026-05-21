@@ -419,7 +419,7 @@ class TestMatchingTiersContract:
         self, tmp_path, cli_module
     ):
         """MD 金额汇总 row count must include amount=None rows so it stays in
-        sync with print_openclaw_summary (single-source-of-truth invariant)."""
+        sync with print_agent_summary (single-source-of-truth invariant)."""
         full = {
             "path": "full.pdf", "valid": True, "category": "MEAL",
             "ocr": {"transactionAmount": 50.0,
@@ -1156,7 +1156,7 @@ class TestOutOfRangeSchema:
 # =============================================================================
 
 class TestChatSentinelContract:
-    """Agent-facing contract: print_openclaw_summary emits:
+    """Agent-facing contract: print_agent_summary emits:
       - Exactly one CHAT_MESSAGE_START anchor (bare, no colon)
       - Exactly one CHAT_MESSAGE_END anchor (bare, no colon)
       - At most one CHAT_ATTACHMENTS: JSON line (R16a only)
@@ -1167,14 +1167,14 @@ class TestChatSentinelContract:
 
     @staticmethod
     def _run_and_capture(populate: bool, zip_ok: bool = True):
-        """Drive print_openclaw_summary with a sink writer and return lines."""
+        """Drive print_agent_summary with a sink writer and return lines."""
         import sys as _sys
         import os as _os
         _sys.path.insert(
             0, _os.path.join(_os.path.dirname(__file__), "..", "scripts")
         )
         from postprocess import (  # type: ignore
-            print_openclaw_summary,
+            print_agent_summary,
             build_aggregation,
             do_all_matching,
         )
@@ -1198,7 +1198,7 @@ class TestChatSentinelContract:
         agg = build_aggregation(matching, recs)
 
         sink = []
-        print_openclaw_summary(
+        print_agent_summary(
             aggregation=agg,
             output_dir="/tmp/contract_test",
             zip_path="/tmp/contract_test/p.zip" if zip_ok else None,
@@ -1304,7 +1304,7 @@ class TestChatSentinelContract:
             0, _os.path.join(_os.path.dirname(__file__), "..", "scripts")
         )
         from postprocess import (  # type: ignore
-            print_openclaw_summary, build_aggregation, do_all_matching,
+            print_agent_summary, build_aggregation, do_all_matching,
         )
 
         recs = [{
@@ -1319,7 +1319,7 @@ class TestChatSentinelContract:
 
         spaced_dir = "/tmp/dir with spaces"
         sink = []
-        print_openclaw_summary(
+        print_agent_summary(
             aggregation=agg,
             output_dir=spaced_dir,
             zip_path=spaced_dir + "/pkg.zip",

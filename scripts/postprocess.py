@@ -100,7 +100,7 @@ def _ignored_summary(records):
         by dict insertion order (first seen wins) — intentional YAGNI.
 
     This helper is pure (no I/O, no printing). The summary renderer
-    (print_openclaw_summary) formats the tuple into display strings.
+    (print_agent_summary) formats the tuple into display strings.
     """
     totals = {}
     domain_counts = {}
@@ -858,7 +858,7 @@ def worst_of(*values: str) -> str:
 class MergedRow:
     """One row in the aggregated summary.
 
-    Consumed by write_summary_csv, write_report_md, print_openclaw_summary —
+    Consumed by write_summary_csv, write_report_md, print_agent_summary —
     all three writers read the same object so the rendered numbers never
     diverge.
     """
@@ -1167,7 +1167,7 @@ def build_aggregation(
 
 
 # =============================================================================
-# Step 10 — print_openclaw_summary (stdout-only OpenClaw chat summary)
+# Step 10 — print_agent_summary (stdout-only agent chat summary)
 # =============================================================================
 
 _MISSING_STATUSES = frozenset({"stop", "run_supplemental", "ask_user"})
@@ -1185,7 +1185,7 @@ _ATTACHMENT_CAPTIONS = {
 }
 
 
-def print_openclaw_summary(
+def print_agent_summary(
     aggregation: Dict[str, Any],
     *,
     output_dir: str,
@@ -1203,8 +1203,8 @@ def print_openclaw_summary(
     """Render a ≤20-line summary to stdout (and optionally run.log via writer).
 
     R15-R17 / R16a+R16b templates. ``writer`` defaults to ``print`` so the
-    function works unaided; main() passes ``say`` to mirror the summary into
-    ``run.log`` before ``log.close()``.
+    function works unaided; main() passes ``say`` to mirror the agent chat
+    summary into ``run.log`` before ``log.close()``.
 
     ``zip_path=None`` degrades gracefully (DEC-6) when zip_output failed —
     the CSV/MD lines still render so the user isn't left without paths.

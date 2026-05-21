@@ -58,7 +58,7 @@ from postprocess import (
     do_all_matching,
     merge_supplemental_downloads,
     normalize_date,
-    print_openclaw_summary,
+    print_agent_summary,
     rename_by_ocr,
     sanitize_filename,
     worst_of,
@@ -2812,21 +2812,21 @@ class TestAggregationConsistency:
 
 
 # =============================================================================
-# Unit 3 — print_openclaw_summary
+# Unit 3 — print_agent_summary
 # =============================================================================
 
-class TestPrintOpenClawSummary:
-    """Assert content + shape of the OpenClaw chat summary. We use a sink
+class TestPrintAgentSummary:
+    """Assert content + shape of the agent chat summary. We use a sink
     list + lambda writer so we can inspect the exact lines emitted, but the
     implementation must also work with writer=print (stdout capture fallback).
     """
 
     @staticmethod
     def _capture(**kwargs) -> List[str]:
-        """Run print_openclaw_summary against a sink and return its lines."""
+        """Run print_agent_summary against a sink and return its lines."""
         sink: List[str] = []
         kwargs.setdefault("writer", lambda s: sink.append(s))
-        print_openclaw_summary(**kwargs)
+        print_agent_summary(**kwargs)
         return sink
 
     @staticmethod
@@ -2903,7 +2903,7 @@ class TestPrintOpenClawSummary:
     def test_unknown_missing_status_raises(self, tmp_path):
         agg = self._populated_agg()
         with pytest.raises(ValueError):
-            print_openclaw_summary(
+            print_agent_summary(
                 aggregation=agg, **self._default_paths(tmp_path),
                 missing_status="bogus",
                 date_range=("2026/04/01", "2026/04/30"),
@@ -3229,7 +3229,7 @@ class TestPrintOpenClawSummary:
         agg = self._populated_agg()
         sink: List[str] = []
         with pytest.raises(ValueError):
-            print_openclaw_summary(
+            print_agent_summary(
                 aggregation=agg, **self._default_paths(tmp_path),
                 missing_status="bogus",
                 date_range=("2026/04/01", "2026/04/30"),
@@ -3258,10 +3258,10 @@ class TestPrintOpenClawSummary:
     # -- Unit 4 R3: ignored_records line (v5.7 → rewritten for v5.8) ------
 
     def test_ignored_count_line_rendered_when_nonzero(self):
-        """Unit 4 R3 (v5.8 rewrite): print_openclaw_summary emits
+        """Unit 4 R3 (v5.8 rewrite): print_agent_summary emits
         '📭 已忽略 N 张非报销票据' when ignored_records is non-empty.
         """
-        from postprocess import print_openclaw_summary
+        from postprocess import print_agent_summary
         aggregation = {
             "rows": [],
             "subtotals": {},
@@ -3280,7 +3280,7 @@ class TestPrintOpenClawSummary:
             {"sender_email": "noreply@saas.example.com",
              "ocr": {"transactionAmount": 30.0, "currency": "USD"}},
         ]
-        print_openclaw_summary(
+        print_agent_summary(
             aggregation,
             output_dir="/tmp/out",
             zip_path="/tmp/out/发票打包.zip",
@@ -3296,7 +3296,7 @@ class TestPrintOpenClawSummary:
         assert "📭 已忽略 3 张非报销票据" in text
 
     def test_ignored_count_zero_omits_line(self):
-        from postprocess import print_openclaw_summary
+        from postprocess import print_agent_summary
         aggregation = {
             "rows": [],
             "subtotals": {},
@@ -3307,7 +3307,7 @@ class TestPrintOpenClawSummary:
             "grand_total": 100.0,
         }
         lines = []
-        print_openclaw_summary(
+        print_agent_summary(
             aggregation,
             output_dir="/tmp/out",
             zip_path="/tmp/out/发票打包.zip",
