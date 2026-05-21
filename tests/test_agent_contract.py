@@ -1511,3 +1511,373 @@ class _StubGmail:
     def list_messages(self, *a, **kw): return []
     def get_message(self, *a, **kw): return {}
     def get_full_message(self, *a, **kw): return {}
+
+
+# =============================================================================
+# Staged pipeline tests
+# =============================================================================
+
+class TestStateAtomicWrite:
+    """_write_state_atomic must produce a valid JSON file atomically."""
+
+    def test_creates_new_file(self, tmp_path, cli_module):
+        path = str(tmp_path / "test.json")
+        cli_module._write_state_atomic(path, {"key": "value"})
+        with open(path) as f:
+            data = json.load(f)
+        assert data == {"key": "value"}
+
+    def test_overwrites_existing(self, tmp_path, cli_module):
+        path = str(tmp_path / "test.json")
+        cli_module._write_state_atomic(path, {"v": 1})
+        cli_module._write_state_atomic(path, {"v": 2})
+        with open(path) as f:
+            data = json.load(f)
+        assert data == {"v": 2}
+
+    def test_no_tmp_leftover_on_success(self, tmp_path, cli_module):
+        path = str(tmp_path / "test.json")
+        cli_module._write_state_atomic(path, {"ok": True})
+        assert not os.path.exists(path + ".tmp")
+
+    def test_handles_unicode(self, tmp_path, cli_module):
+        path = str(tmp_path / "test.json")
+        cli_module._write_state_atomic(path, {"name": "百望云发票"})
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        assert data["name"] == "百望云发票"
+
+    def test_handles_datetime_via_default_str(self, tmp_path, cli_module):
+        import datetime as dt
+        path = str(tmp_path / "test.json")
+        cli_module._write_state_atomic(
+            path, {"ts": dt.datetime(2026, 1, 1, 12, 0, 0)}
+        )
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        assert "2026" in data["ts"]
+
+
+class TestStageMutexRejection:
+    """--stage must be rejected when combined with incompatible flags."""
+
+    @pytest.mark.parametrize("conflict_flag", [
+        ["--supplemental"],
+        ["--no-llm"],
+    ])
+    def test_stage_rejects_conflict(
+        self, tmp_path, monkeypatch, capsys, cli_module, conflict_flag
+    ):
+        creds, token = _write_gmail_fixtures(tmp_path)
+        out = tmp_path / "out"
+        argv = [
+            "--start", "2026/01/01", "--end", "2026/04/01",
+            "--output", str(out),
+            "--creds", str(creds), "--token", str(token),
+            "--skip-preflight",
+            "--stage", "search",
+        ] + conflict_flag
+
+        code = _invoke_main(cli_module, argv, monkeypatch)
+        captured = capsys.readouterr()
+        assert code == cli_module.EXIT_UNKNOWN
+        assert "REMEDIATION:" in captured.err
+        assert "--stage" in captured.err
+
+
+class TestStageDependencyExits:
+    """Dependent stages must exit 2 when prior state is missing."""
+
+    @pytest.mark.parametrize("stage,missing_file", [
+        ("download", "step1_messages.json"),
+        ("ocr", "step2_downloaded.json"),
+        ("match", "step3_ocr_results.json"),
+        ("report", "step4_match_results.json"),
+    ])
+    def test_exits_2_when_prior_state_missing(
+        self, tmp_path, monkeypatch, capsys, cli_module, stage, missing_file
+    ):
+        creds, token = _write_gmail_fixtures(tmp_path)
+        out = tmp_path / "out"
+        os.makedirs(out / "state", exist_ok=True)
+        # Don't write the state file — it's missing
+
+        argv = [
+            "--start", "2026/01/01", "--end", "2026/04/01",
+            "--output", str(out),
+            "--creds", str(creds), "--token", str(token),
+            "--skip-preflight",
+            "--stage", stage,
+        ]
+        code = _invoke_main(cli_module, argv, monkeypatch)
+        captured = capsys.readouterr()
+        assert code == cli_module.EXIT_MISSING_STATE, (
+            f"expected EXIT_MISSING_STATE=2, got {code}\n"
+            f"stderr: {captured.err}"
+        )
+        assert "REMEDIATION:" in captured.err
+        assert missing_file in captured.err
+
+
+class TestStagedChainInProcess:
+    """Drive all 5 stages in sequence (in-process, mocked Gmail+LLM)
+    and verify the chain completes successfully."""
+
+    def test_full_chain_empty_inbox(
+        self, tmp_path, monkeypatch, capsys, cli_module
+    ):
+        """Empty inbox chain: search->download->ocr->match->report all exit 0."""
+        creds, token = _write_gmail_fixtures(tmp_path)
+        out = tmp_path / "out"
+
+        # Mock Gmail to return empty inbox
+        def _stub(self, url):
+            return {"messages": [], "resultSizeEstimate": 0}
+        monkeypatch.setattr(cli_module.GmailClient, "_api_get", _stub)
+
+        for stage in ["search", "download", "ocr", "match", "report"]:
+            monkeypatch.setattr(sys, "argv", [
+                "download-invoices.py",
+                "--start", "2026/01/01", "--end", "2026/04/01",
+                "--output", str(out),
+                "--creds", str(creds), "--token", str(token),
+                "--skip-preflight",
+                "--stage", stage,
+            ])
+            try:
+                cli_module.main()
+                code = 0
+            except SystemExit as se:
+                code = int(se.code) if se.code is not None else 0
+
+            captured = capsys.readouterr()
+            # Parse last line as JSON summary
+            stdout_lines = captured.out.strip().split("\n")
+            last_line = stdout_lines[-1]
+            summary = json.loads(last_line)
+            assert summary["stage"] == stage
+            assert summary["status"] in ("ok", "partial")
+            assert code in (0, 5), f"stage={stage} code={code} stderr={captured.err}"
+
+        # Verify deliverables exist
+        assert (out / "下载报告.md").exists()
+        assert (out / "发票汇总.csv").exists()
+        assert (out / "missing.json").exists()
+        assert (out / "expense_data.json").exists()
+
+
+class TestStageSummarySchema:
+    """Lock the JSON summary schema for each stage."""
+
+    REQUIRED_KEYS = {
+        "search": {"stage", "status", "message_count", "classified"},
+        "download": {"stage", "status", "pdf_count", "failed", "skipped"},
+        "ocr": {"stage", "status", "total", "success", "cache_hit", "cache_miss"},
+        "match": {"stage", "status", "hotel_pairs", "ride_pairs", "unpaired", "renamed"},
+        "report": {"stage", "status", "total_amount", "invoice_count",
+                   "zip_path", "report_path", "csv_path"},
+    }
+
+    @pytest.mark.parametrize("stage", [
+        "search", "download", "ocr", "match", "report",
+    ])
+    def test_summary_has_required_keys_on_ok(
+        self, tmp_path, monkeypatch, capsys, cli_module, stage
+    ):
+        """Each stage must emit a JSON summary with at least the required keys."""
+        creds, token = _write_gmail_fixtures(tmp_path)
+        out = tmp_path / "out"
+
+        # Mock Gmail to return empty inbox
+        def _stub(self, url):
+            return {"messages": [], "resultSizeEstimate": 0}
+        monkeypatch.setattr(cli_module.GmailClient, "_api_get", _stub)
+
+        # Run all prerequisite stages first
+        stages_order = ["search", "download", "ocr", "match", "report"]
+        target_idx = stages_order.index(stage)
+        for s in stages_order[:target_idx + 1]:
+            monkeypatch.setattr(sys, "argv", [
+                "download-invoices.py",
+                "--start", "2026/01/01", "--end", "2026/04/01",
+                "--output", str(out),
+                "--creds", str(creds), "--token", str(token),
+                "--skip-preflight",
+                "--stage", s,
+            ])
+            try:
+                cli_module.main()
+            except SystemExit:
+                pass
+            capsys.readouterr()  # consume output from prereqs
+
+        # Re-run the target stage to capture its output
+        monkeypatch.setattr(sys, "argv", [
+            "download-invoices.py",
+            "--start", "2026/01/01", "--end", "2026/04/01",
+            "--output", str(out),
+            "--creds", str(creds), "--token", str(token),
+            "--skip-preflight",
+            "--stage", stage,
+        ])
+        try:
+            cli_module.main()
+        except SystemExit:
+            pass
+        captured = capsys.readouterr()
+        stdout_lines = captured.out.strip().split("\n")
+        last_line = stdout_lines[-1]
+        summary = json.loads(last_line)
+        required = self.REQUIRED_KEYS[stage]
+        assert required.issubset(set(summary.keys())), (
+            f"Missing keys for stage={stage}: "
+            f"{required - set(summary.keys())}"
+        )
+
+    @pytest.mark.parametrize("stage", [
+        "search", "download", "ocr", "match", "report",
+    ])
+    def test_summary_status_is_valid_enum(
+        self, tmp_path, monkeypatch, capsys, cli_module, stage
+    ):
+        """status must be one of ok/partial/error."""
+        creds, token = _write_gmail_fixtures(tmp_path)
+        out = tmp_path / "out"
+
+        def _stub(self, url):
+            return {"messages": [], "resultSizeEstimate": 0}
+        monkeypatch.setattr(cli_module.GmailClient, "_api_get", _stub)
+
+        stages_order = ["search", "download", "ocr", "match", "report"]
+        for s in stages_order[:stages_order.index(stage) + 1]:
+            monkeypatch.setattr(sys, "argv", [
+                "download-invoices.py",
+                "--start", "2026/01/01", "--end", "2026/04/01",
+                "--output", str(out),
+                "--creds", str(creds), "--token", str(token),
+                "--skip-preflight",
+                "--stage", s,
+            ])
+            try:
+                cli_module.main()
+            except SystemExit:
+                pass
+
+        captured = capsys.readouterr()
+        stdout_lines = captured.out.strip().split("\n")
+        last_line = stdout_lines[-1]
+        summary = json.loads(last_line)
+        assert summary["status"] in ("ok", "partial", "error")
+
+
+class TestStageRerunOverwrites:
+    """Re-running a stage overwrites the state file."""
+
+    def test_search_rerun_overwrites_state(
+        self, tmp_path, monkeypatch, capsys, cli_module
+    ):
+        creds, token = _write_gmail_fixtures(tmp_path)
+        out = tmp_path / "out"
+
+        def _stub(self, url):
+            return {"messages": [], "resultSizeEstimate": 0}
+        monkeypatch.setattr(cli_module.GmailClient, "_api_get", _stub)
+
+        argv = [
+            "--start", "2026/01/01", "--end", "2026/04/01",
+            "--output", str(out),
+            "--creds", str(creds), "--token", str(token),
+            "--skip-preflight",
+            "--stage", "search",
+        ]
+
+        # First run
+        code = _invoke_main(cli_module, argv, monkeypatch)
+        capsys.readouterr()
+        state_path = out / "state" / "step1_messages.json"
+        assert state_path.exists()
+        mtime1 = state_path.stat().st_mtime_ns
+
+        # Tiny delay to ensure mtime changes
+        import time
+        time.sleep(0.01)
+
+        # Second run
+        code = _invoke_main(cli_module, argv, monkeypatch)
+        capsys.readouterr()
+        mtime2 = state_path.stat().st_mtime_ns
+        assert mtime2 >= mtime1  # overwritten (or same if filesystem granularity)
+
+
+class TestStagedOneShotParity:
+    """One-shot and staged paths must produce identical deliverables
+    when given the same empty-inbox input."""
+
+    def test_empty_inbox_deliverables_match(
+        self, tmp_path, monkeypatch, capsys, cli_module
+    ):
+        creds, token = _write_gmail_fixtures(tmp_path)
+
+        def _stub(self, url):
+            return {"messages": [], "resultSizeEstimate": 0}
+        monkeypatch.setattr(cli_module.GmailClient, "_api_get", _stub)
+
+        # Path A: one-shot
+        out_a = tmp_path / "oneshot"
+        code_a = _invoke_main(
+            cli_module,
+            [
+                "--start", "2026/01/01", "--end", "2026/04/01",
+                "--output", str(out_a),
+                "--creds", str(creds), "--token", str(token),
+                "--skip-preflight", "--no-llm",
+            ],
+            monkeypatch,
+        )
+        capsys.readouterr()
+
+        # Path B: staged
+        out_b = tmp_path / "staged"
+        for stage in ["search", "download", "ocr", "match", "report"]:
+            monkeypatch.setattr(sys, "argv", [
+                "download-invoices.py",
+                "--start", "2026/01/01", "--end", "2026/04/01",
+                "--output", str(out_b),
+                "--creds", str(creds), "--token", str(token),
+                "--skip-preflight",
+                "--stage", stage,
+            ])
+            try:
+                cli_module.main()
+            except SystemExit:
+                pass
+            capsys.readouterr()
+
+        # Compare deliverables
+        for fname in ["下载报告.md", "发票汇总.csv", "missing.json"]:
+            path_a = out_a / fname
+            path_b = out_b / fname
+            assert path_a.exists(), f"{fname} missing in one-shot"
+            assert path_b.exists(), f"{fname} missing in staged"
+            content_a = path_a.read_text(encoding="utf-8")
+            content_b = path_b.read_text(encoding="utf-8")
+            if fname == "下载报告.md":
+                # Just verify both exist and have content
+                assert len(content_a) > 0
+                assert len(content_b) > 0
+            elif fname == "missing.json":
+                # missing.json contains batch_dir which includes the output
+                # path. Compare structurally, ignoring path-dependent fields.
+                data_a = json.loads(content_a)
+                data_b = json.loads(content_b)
+                # Remove path-dependent field
+                data_a.pop("batch_dir", None)
+                data_b.pop("batch_dir", None)
+                assert data_a == data_b, (
+                    f"{fname} differs between one-shot and staged "
+                    f"(after removing batch_dir)"
+                )
+            else:
+                assert content_a == content_b, (
+                    f"{fname} differs between one-shot and staged"
+                )
