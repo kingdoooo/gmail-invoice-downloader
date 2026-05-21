@@ -7,7 +7,7 @@ icon: "🧾"
 
 > **Skill target**: This Skill is invoked by **OpenClaw Agents**, not by end users directly. The non-standard frontmatter keys (`display_name`, `icon`) are OpenClaw runtime extensions — they are **not** part of the Anthropic Skill spec and do nothing in a plain Claude Code / Claude.ai context. The agent-facing contract — exit codes, `REMEDIATION:` stderr lines, `missing.json` schema v1.0 — is documented in § Exit Codes and § Loop Playbook below.
 
-# Gmail Invoice Downloader (v5.10)
+# Gmail Invoice Downloader (v5.11)
 
 搜索 Gmail 中用户指定日期范围内的发票/收据/水单/行程单，用 LLM OCR 提取销售方/日期/金额，按 P1 remark / P2 日期+金额 / P3 同日兜底 三层规则配对酒店水单↔住宿发票、按金额 0.01 容差配对网约车发票↔行程单，输出 `下载报告.md` + `发票汇总.csv` + `发票打包_YYYYMMDD-HHMMSS.zip`。
 
@@ -390,18 +390,77 @@ python3 scripts/doctor.py
 - `ANTHROPIC_API_KEY not set` → 提醒用户 export 或 `--no-llm`
 - `Gmail token.json not found` → 跑 `scripts/gmail-auth.py`
 
-### 4. 初始下载
+### 4. 分阶段执行（5-stage pipeline）
+
+Agent 按 5 个 `--stage` 分步执行，每步读 stdout 最后一行 JSON 摘要并向用户渲染进度。所有 5 步必须用**同一个 `--output` 路径**。
+
+#### 4a. 搜索
 
 ```bash
 python3 scripts/download-invoices.py \
-    --start {start} --end {end} --output {output_dir}
+    --stage search --start {start} --end {end} --output {output_dir} --skip-preflight
 ```
-等待 90-120s。退出码解读：
-- `0` = 全部成功 → 转 6
-- `5` = partial（有 UNPARSED 项或 failed 下载）→ 转 5
-- `2` = Gmail auth 失败 → REMEDIATION 跑 gmail-auth.py
-- `3` = LLM config 失败 → REMEDIATION 按 stderr 指示
-- `4` = Gmail quota → 等 60 秒重试
+JSON 摘要（stdout 最后一行）：
+```json
+{"stage": "search", "status": "ok", "message_count": 41, "classified": {"attachment": 25, "link": 12}}
+```
+
+#### 4b. 下载
+
+```bash
+python3 scripts/download-invoices.py \
+    --stage download --start {start} --end {end} --output {output_dir} --skip-preflight
+```
+JSON 摘要：
+```json
+{"stage": "download", "status": "ok", "pdf_count": 47, "failed": 0, "skipped": 3}
+```
+
+#### 4c. OCR
+
+```bash
+python3 scripts/download-invoices.py \
+    --stage ocr --start {start} --end {end} --output {output_dir} --skip-preflight
+```
+JSON 摘要：
+```json
+{"stage": "ocr", "status": "ok", "total": 47, "success": 47, "cache_hit": 20, "cache_miss": 27}
+```
+
+#### 4d. 匹配
+
+```bash
+python3 scripts/download-invoices.py \
+    --stage match --start {start} --end {end} --output {output_dir} --skip-preflight
+```
+JSON 摘要：
+```json
+{"stage": "match", "status": "ok", "hotel_pairs": 7, "ride_pairs": 6, "unpaired": 0, "renamed": 34}
+```
+
+#### 4e. 报告
+
+```bash
+python3 scripts/download-invoices.py \
+    --stage report --start {start} --end {end} --output {output_dir} --skip-preflight
+```
+JSON 摘要：
+```json
+{"stage": "report", "status": "ok", "total_amount": 13992.13, "invoice_count": 34, "zip_path": "...", "report_path": "下载报告.md", "csv_path": "发票汇总.csv"}
+```
+
+#### 错误处理（每个 stage 通用）
+
+- exit 0 → 显示成功消息，继续下一个 stage
+- exit 5 (partial) → 显示 warning + errors[] 数量，继续下一个 stage
+- exit 2 → 显示 "前序 state 缺失，先跑 --stage <prev>"，询问用户
+- exit 4 (Gmail quota) → 60 秒后自动重试同一个 --stage 命令
+- exit 3 (LLM config) → 显示 REMEDIATION 行原文，询问用户
+- exit 1 → 显示 REMEDIATION 行原文，询问用户
+
+**JSON 解析规则**：Agent 读 stdout **最后一行** 并 `json.loads`。不要 grep 中间输出。
+
+**注意**：`--stage` 与 `--supplemental` / `--input-dir` / `--postprocess-only` / `--no-llm` 互斥。补搜仍用一次性 one-shot 流程（不加 `--stage`）。
 
 ### 5. 读 missing.json → 决定 Loop（见下）
 

@@ -54,6 +54,8 @@ python3 scripts/download-invoices.py \
     --output ~/invoices/2026-Q1
 ```
 
+支持 `--stage {search,download,ocr,match,report}` 分阶段执行，Agent 可在各阶段间渲染进度（详见 SKILL.md § Agent First-Run Procedure）。
+
 完整参数、多 LLM provider 选型（Bedrock / Anthropic / Anthropic-compatible / OpenAI / OpenAI-compatible / none）、Agent Loop Playbook、Exit Codes 契约、Lessons Learned 都在 [`SKILL.md`](SKILL.md)。
 
 ## 交给 Agent 跑
