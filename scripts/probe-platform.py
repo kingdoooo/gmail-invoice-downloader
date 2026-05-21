@@ -14,8 +14,11 @@ Example:
     python3 probe-platform.py "https://fp.bwjf.cn/u/1UgpI3A1D6J"
 
 Requires: standard library only. For Step 3 (SPA API inspection), you need
-OpenClaw's `browser` tool available (not covered by this standalone script;
-see references/platforms.md Step 3 for the browser-based workflow).
+a browser tool with JS execution + Performance API access. Supported:
+  - OpenClaw's `browser` tool (action='act', kind='evaluate')
+  - Quick's browser_navigate + browser_run_js
+  - Any Chromium-based browser with manual F12 DevTools (Network tab)
+See references/platforms.md Step 3 for per-agent recipes.
 """
 import argparse
 import http.client
@@ -172,12 +175,32 @@ def main():
 
     # HTML SPA case
     if 'html' in final_ct.lower():
-        print("\n📱 Verdict: Landed on an HTML/SPA page. Next step:")
-        print("   1. Use OpenClaw `browser` tool to open the URL")
-        print("   2. browser(action='act', request={'kind':'evaluate',")
-        print("      'fn': \"() => performance.getEntriesByType('resource').filter(r => r.initiatorType === 'xmlhttprequest').map(r => r.name)\" })")
-        print("   3. Look for `*.do`, `/api/`, `/sapi/` URLs in the list")
-        print("   4. Replay one of those with fetch() to find the PDF URL")
+        print("\n\U0001f4f1 Verdict: Landed on an HTML/SPA page. Use any browser-capable tool to")
+        print("   capture the SPA's XHR/fetch traffic:")
+        print()
+        print("   OpenClaw:")
+        print("     browser(action='act', request={'kind':'evaluate',")
+        print("       'fn': \"() => performance.getEntriesByType('resource')")
+        print("              .filter(r => r.initiatorType === 'xmlhttprequest')")
+        print("              .map(r => r.name)\"})")
+        print()
+        print("   Quick:")
+        print("     1. browser_navigate(\"<url>\")")
+        print("     2. browser_run_js(\"await new Promise(r => setTimeout(r, 3000))\")")
+        print("        // or wait for document.readyState === 'complete'")
+        print("     3. browser_run_js(\"() => performance.getEntriesByType('resource')")
+        print("                              .filter(r => r.initiatorType === 'xmlhttprequest'")
+        print("                                        || r.initiatorType === 'fetch')")
+        print("                              .map(r => r.name)\")")
+        print("     4. Look for *.do / /api/ / /sapi/ / .pdf URLs")
+        print("     5. browser_run_js in-page fetch(pdfUrl) -> base64 -> save")
+        print("        If URL is a signed CDN link (no cookie needed), use")
+        print("        download_file(url) directly -- faster and more stable.")
+        print()
+        print("   Manual (any Chromium browser):")
+        print("     Open URL -> F12 -> Network tab -> reload -> filter XHR/fetch ->")
+        print("     find *.do / /api/ / /sapi/ / .pdf")
+        print()
         print("   See references/platforms.md § Adding support for a new platform, Step 3.")
         return
 
