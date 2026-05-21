@@ -94,6 +94,59 @@ EXIT_AUTH = 2
 EXIT_LLM_CONFIG = 3
 EXIT_GMAIL_QUOTA = 4
 EXIT_PARTIAL = 5
+EXIT_MISSING_STATE = 2  # prior state file missing (staged mode)
+
+
+# ─── Staged execution utilities ───────────────────────────────────────────
+
+from dataclasses import dataclass
+from typing import TextIO
+
+
+@dataclass
+class RunContext:
+    """Shared state across staged pipeline functions."""
+    args: argparse.Namespace
+    output_dir: str       # absolute
+    pdfs_dir: str         # output_dir/pdfs
+    state_dir: str        # output_dir/state (new for staged)
+    log: TextIO           # run.log handle
+    log_path: str
+    use_llm: bool         # derived from args.no_llm
+    skill_dir: str        # = SKILL_DIR
+    iteration: int
+
+
+def _make_say(log):
+    """Factory for the say() dual-writer (stdout + log)."""
+    def say(msg, *, stdout=True):
+        if stdout:
+            print(msg)
+        print(msg, file=log, flush=True)
+    return say
+
+
+def _write_state_atomic(path: str, payload: dict) -> None:
+    """Atomically write a JSON state file (tmp + os.replace).
+
+    Mid-write crash leaves either the previous successful state file
+    intact or the new successful one — never a half-written file.
+    """
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(payload, f, ensure_ascii=False, indent=2, default=str)
+    os.replace(tmp, path)
+
+
+def _load_state(path: str) -> dict | None:
+    """Load a JSON state file. Returns None if missing or corrupt."""
+    if not os.path.exists(path):
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except (json.JSONDecodeError, OSError):
+        return None
 
 
 class GmailQuotaError(Exception):
@@ -1530,171 +1583,656 @@ def _run_postprocess_only(
     return EXIT_OK
 
 
-def main():
-    ap = argparse.ArgumentParser(
-        description="Gmail Invoice Downloader — search, download, OCR, match, report.",
-    )
-    # --start / --end are required for normal runs. In --postprocess-only mode
-    # (Step 6-10 only, no Gmail) the date range is irrelevant; we check + enforce
-    # the non-postprocess-only case manually below so argparse doesn't reject
-    # the agent's probe-rescue invocation.
-    ap.add_argument("--start", required=False, help="Gmail date: 2026/01/01")
-    ap.add_argument("--end", required=False, help="Gmail date (exclusive): 2026/05/01")
-    ap.add_argument("--output", required=True, help="Output directory")
-    ap.add_argument("--creds", default=DEFAULT_CREDS)
-    ap.add_argument("--token", default=DEFAULT_TOKEN)
-    ap.add_argument("--max-results", type=int, default=1000)
-    ap.add_argument("--input-dir", default=None,
-                    help="Process PDFs from a local directory instead of Gmail. "
-                         "Mutually exclusive with --start/--end/--supplemental/--postprocess-only.")
+# ─── Stage functions (staged pipeline) ────────────────────────────────────
+# Each run_X(ctx, prior_state) -> {"result": ..., "summary": ..., "exit_code": ...}
 
-    # v5.3 supplemental / loop flags
-    ap.add_argument("--supplemental", action="store_true",
-                    help="Merge new downloads into existing step4_downloaded.json "
-                         "instead of overwriting. Used by Agent loop.")
-    ap.add_argument("--iteration", type=int, default=None,
-                    help="Loop iteration number (auto-incremented if omitted).")
-    ap.add_argument("--iteration-cap", type=int, default=3,
-                    help="Max loop iterations before status=max_iterations_reached.")
-    ap.add_argument("--query", default=None,
-                    help="Override default INVOICE_KEYWORDS (supplemental narrow search).")
-    ap.add_argument(
-        "--postprocess-only",
-        action="store_true",
-        help=(
-            "Skip Gmail search/download (Step 1-5). Re-run OCR + matching + "
-            "deliverables (Step 6-10) against existing <output>/pdfs/. Use "
-            "after curling a rescued PDF into pdfs/ (see SKILL.md auto-probe)."
-        ),
-    )
+def run_search(ctx: RunContext) -> dict:
+    """Stage 1: Build query + Gmail search + classify (Steps 1-3)."""
+    say = _make_say(ctx.log)
 
-    # v5.3 LLM provider flags
-    ap.add_argument("--no-llm", action="store_true",
-                    help="Skip LLM OCR entirely. All valid PDFs classified as UNPARSED, "
-                         "no vendor/amount/date extraction. For cost-sensitive dry runs.")
-    ap.add_argument(
-        "--llm-provider",
-        choices=[
-            "bedrock", "anthropic", "anthropic-compatible",
-            "openai", "openai-compatible", "none",
-        ],
-        default=None,
-        help="Override LLM_PROVIDER env var.",
-    )
-    # --ascii-names was declared in v5.3 but never implemented; removed to keep
-    # the CLI contract honest. If you need pinyin filenames later, pipe the CSV
-    # through a downstream renamer, or re-add with real implementation.
+    exclusions = load_exclusions(ctx.skill_dir)
+    if ctx.args.query:
+        query = f"after:{ctx.args.start} before:{ctx.args.end} ({ctx.args.query})"
+        say(f"Custom query: {ctx.args.query}", stdout=False)
+    else:
+        query = build_query(ctx.args.start, ctx.args.end, exclusions)
+        say(f"Exclusions: {len(exclusions)} rules (from learned_exclusions.json)",
+            stdout=False)
 
-    # v5.3 preflight
-    ap.add_argument("--skip-preflight", action="store_true",
-                    help="Skip doctor.py preflight checks (not recommended).")
+    # Step 2: Search
+    say("\n--- Step 2: Gmail search ---", stdout=False)
+    t0 = time.time()
+    try:
+        client = GmailClient(ctx.args.creds, ctx.args.token)
+        msg_refs = client.search(query, max_results=ctx.args.max_results)
+    except GmailQuotaError as e:
+        say(f"❌ Gmail quota exhausted: {e}")
+        return {
+            "result": None,
+            "summary": {"stage": "search", "status": "error",
+                        "error": str(e), "message_count": 0, "classified": {}},
+            "exit_code": EXIT_GMAIL_QUOTA,
+        }
+    except Exception as e:
+        say(f"❌ Gmail search failed: {e}")
+        return {
+            "result": None,
+            "summary": {"stage": "search", "status": "error",
+                        "error": str(e), "message_count": 0, "classified": {}},
+            "exit_code": EXIT_AUTH,
+        }
+    say(f"  {len(msg_refs)} messages matched in {time.time()-t0:.1f}s", stdout=False)
+    say(f"✓ Gmail search: {len(msg_refs)} messages")
 
-    args = ap.parse_args()
+    # Step 3: Classify
+    say("\n--- Step 3: Fetch + classify ---", stdout=False)
+    t0 = time.time()
+    classified = []
+    for i, ref in enumerate(msg_refs):
+        try:
+            msg = client.get_full_message(ref["id"])
+            c = classify_email(msg)
+            c["message_id"] = ref["id"]
+            c["internal_date"] = msg.get("internalDate")
+            classified.append(c)
+            if (i + 1) % 10 == 0:
+                say(f"  {i+1}/{len(msg_refs)}", stdout=False)
+        except Exception as e:
+            say(f"  ⚠️ classify fail for {ref['id']}: {e}", stdout=False)
+    say(f"  classified {len(classified)} in {time.time()-t0:.1f}s", stdout=False)
 
-    # --- --input-dir: local directory mode (skip Gmail entirely) ---
-    if args.input_dir:
-        conflicts = []
-        if args.start:
-            conflicts.append("--start")
-        if args.end:
-            conflicts.append("--end")
-        if args.supplemental:
-            conflicts.append("--supplemental")
-        if args.postprocess_only:
-            conflicts.append("--postprocess-only")
-        if args.query:
-            conflicts.append("--query")
-        if args.iteration is not None:
-            conflicts.append("--iteration")
-        if conflicts:
-            print(
-                f"\nREMEDIATION: --input-dir is mutually exclusive with Gmail flags: "
-                f"{', '.join(conflicts)}. Use --input-dir alone to process local PDFs.",
-                file=sys.stderr,
+    by_method = Counter(c["method"] for c in classified)
+
+    # Strip 'payload' from classified entries before state persistence
+    # (prevents state file bloat — payload can be 50KB+ per message)
+    classified_stripped = [
+        {k: v for k, v in c.items() if k != "payload"} for c in classified
+    ]
+
+    say(f"✓ Classify: {len(classified)} by_method={dict(by_method)}")
+
+    # Build summary
+    classified_summary = {}
+    for c in classified_stripped:
+        method = c.get("method", "UNKNOWN")
+        classified_summary[method.lower()] = classified_summary.get(method.lower(), 0) + 1
+
+    exit_code = EXIT_OK if len(classified) >= len(msg_refs) else EXIT_PARTIAL
+    summary = {
+        "stage": "search",
+        "status": "ok" if exit_code == EXIT_OK else "partial",
+        "message_count": len(classified),
+        "classified": classified_summary,
+    }
+    if exit_code == EXIT_PARTIAL:
+        summary["errors_total"] = len(msg_refs) - len(classified)
+        summary["errors_truncated"] = False
+        summary["errors"] = []
+
+    return {
+        "result": {
+            "_stage": "search",
+            "_written_at": datetime.datetime.now(CST).isoformat(),
+            "query": query,
+            "iteration": ctx.iteration,
+            "classified": classified_stripped,
+        },
+        "summary": summary,
+        "exit_code": exit_code,
+    }
+
+
+def run_download(ctx: RunContext, search_state: dict) -> dict:
+    """Stage 2: Download PDFs (Steps 4-5)."""
+    say = _make_say(ctx.log)
+
+    classified = search_state.get("classified", [])
+    say(f"\n--- Steps 4-5: Download + validate ({len(classified)} entries) ---",
+        stdout=False)
+    t0 = time.time()
+
+    # Build GmailClient for downloads
+    client = GmailClient(ctx.args.creds, ctx.args.token)
+
+    downloaded, failed, skipped = [], [], []
+    for i, c in enumerate(classified):
+        method = c["method"]
+        if method in ("MANUAL", "IGNORE"):
+            skipped.append({
+                "subject": c.get("subject"), "sender": c.get("sender"),
+                "doc_type": c["doc_type"], "method": method,
+                "reason": c.get("ignore_reason", ""),
+            })
+            continue
+        try:
+            if method == "ATTACHMENT":
+                d, fl = download_attachment(client, c, ctx.pdfs_dir, ctx.log)
+            elif method == "ATTACHMENT_ZIP":
+                d, fl = download_zip(client, c, ctx.pdfs_dir, ctx.log)
+            elif method in ("LINK_FAPIAO_COM", "LINK_XFORCEPLUS", "LINK_BAIWANG",
+                            "LINK_NUONUO", "LINK_CHINATAX", "LINK_BWJF",
+                            "LINK_JINCAI", "LINK_KERUYUN"):
+                known_paths = [r["path"] for r in downloaded if r.get("path")]
+                d, fl = download_link(c, ctx.pdfs_dir, ctx.log, known_paths=known_paths)
+            else:
+                d, fl = [], [{"subject": c.get("subject"),
+                              "reason": f"unknown method {method}"}]
+            downloaded.extend(d)
+            failed.extend(fl)
+        except GmailQuotaError as e:
+            say(f"❌ Gmail quota during download: {e}")
+            # Build partial result with what we have so far
+            errors = [{"subject": f.get("subject", "?"),
+                       "reason": f.get("reason", "?")} for f in failed]
+            errors.append({"subject": "quota_exhausted", "reason": str(e)})
+            return {
+                "result": {
+                    "_stage": "download",
+                    "_written_at": datetime.datetime.now(CST).isoformat(),
+                    "downloaded": downloaded,
+                    "failed": failed,
+                    "skipped": skipped,
+                },
+                "summary": _download_summary(downloaded, failed, skipped, errors,
+                                             exit_code=EXIT_GMAIL_QUOTA),
+                "exit_code": EXIT_GMAIL_QUOTA,
+            }
+        except Exception as e:
+            failed.append({"subject": c.get("subject"), "reason": str(e),
+                           "method": method})
+            say(f"  ❌ exception on {c.get('subject','')[:50]}: {e}", stdout=False)
+
+    say(f"  downloaded {len(downloaded)} / failed {len(failed)} / "
+        f"skipped {len(skipped)} in {time.time()-t0:.1f}s", stdout=False)
+    say(f"✓ Download: {len(downloaded)} PDFs ({len(failed)} failed, "
+        f"{len(skipped)} skipped)")
+
+    exit_code = EXIT_PARTIAL if failed else EXIT_OK
+    errors = [{"subject": f.get("subject", "?"),
+               "reason": f.get("reason", "?")} for f in failed][:10]
+    summary = _download_summary(downloaded, failed, skipped, errors,
+                                exit_code=exit_code)
+
+    return {
+        "result": {
+            "_stage": "download",
+            "_written_at": datetime.datetime.now(CST).isoformat(),
+            "downloaded": downloaded,
+            "failed": failed,
+            "skipped": skipped,
+        },
+        "summary": summary,
+        "exit_code": exit_code,
+    }
+
+
+def _download_summary(downloaded, failed, skipped, errors, *, exit_code):
+    """Build download stage summary dict."""
+    summary = {
+        "stage": "download",
+        "status": "ok" if exit_code == EXIT_OK else (
+            "error" if exit_code in (EXIT_GMAIL_QUOTA, EXIT_AUTH) else "partial"),
+        "pdf_count": len(downloaded),
+        "failed": len(failed),
+        "skipped": len(skipped),
+    }
+    if exit_code != EXIT_OK:
+        summary["errors"] = errors[:10]
+        summary["errors_truncated"] = len(errors) > 10
+        summary["errors_total"] = len(failed)
+    return summary
+
+
+def run_ocr(ctx: RunContext, download_state: dict) -> dict:
+    """Stage 3: LLM OCR + rename (Steps 6-7)."""
+    say = _make_say(ctx.log)
+
+    downloaded = download_state.get("downloaded", [])
+    failed_from_download = download_state.get("failed", [])
+    skipped_from_download = download_state.get("skipped", [])
+
+    # Count cache hits BEFORE calling analyze_pdf_batch by checking
+    # which PDFs already have cache entries on disk.
+    from core.llm_ocr import _cache_read, DEFAULT_CACHE_DIR
+    cache_hit = 0
+    cache_miss = 0
+    valid_records = [r for r in downloaded if r.get("valid") and r.get("path")]
+    if ctx.use_llm and valid_records:
+        for rec in valid_records:
+            path = rec.get("path")
+            if path and os.path.exists(path):
+                with open(path, "rb") as f:
+                    pdf_bytes = f.read()
+                if _cache_read(pdf_bytes, DEFAULT_CACHE_DIR) is not None:
+                    cache_hit += 1
+                else:
+                    cache_miss += 1
+
+    if ctx.use_llm and downloaded:
+        say("\n--- Step 6: LLM OCR + classify + plausibility ---", stdout=False)
+        t0 = time.time()
+        try:
+            analyses = analyze_pdf_batch(
+                downloaded,
+                use_llm=ctx.use_llm,
+                logger=ctx.log,
             )
-            sys.exit(EXIT_UNKNOWN)
+        except (LLMAuthError, LLMConfigError) as e:
+            say(f"❌ LLM config error: {e}")
+            return {
+                "result": None,
+                "summary": {"stage": "ocr", "status": "error",
+                            "error": str(e), "total": len(downloaded),
+                            "success": 0, "cache_hit": cache_hit,
+                            "cache_miss": cache_miss},
+                "exit_code": EXIT_LLM_CONFIG,
+            }
+        say(f"  OCR done for {len(analyses)} files in {time.time()-t0:.1f}s",
+            stdout=False)
+        say(f"✓ OCR: {len(analyses)}/{len(downloaded)}")
 
-        # Validate input dir exists and has PDFs
-        input_dir = os.path.expanduser(args.input_dir)
-        if not os.path.isdir(input_dir):
-            print(
-                f"\nREMEDIATION: --input-dir path does not exist or is not a "
-                f"directory: {input_dir}",
-                file=sys.stderr,
-            )
-            sys.exit(EXIT_UNKNOWN)
+        # Step 7: rename by OCR
+        say("\n--- Step 7: rename files by OCR ---", stdout=False)
+        renamed = 0
+        for rec in downloaded:
+            if not rec.get("valid"):
+                continue
+            analysis = analyses.get(rec.get("path")) or {}
+            old_name = os.path.basename(rec.get("path", ""))
+            rename_by_ocr(rec, analysis, ctx.pdfs_dir)
+            new_name = os.path.basename(rec.get("path", ""))
+            if new_name != old_name:
+                renamed += 1
+        say(f"  renamed {renamed}/{len(downloaded)} files", stdout=False)
+    else:
+        say("\n--- Step 6+7: skipped (LLM disabled) ---", stdout=False)
+        for rec in downloaded:
+            if rec.get("valid"):
+                rec["category"] = "UNPARSED"
+                rec["ocr"] = None
+        renamed = 0
 
-        pdf_paths = _scan_pdf_dir(input_dir)
-        if not pdf_paths:
-            print(
-                f"\nREMEDIATION: No PDF files found in {input_dir} (recursive scan).",
-                file=sys.stderr,
-            )
-            sys.exit(EXIT_UNKNOWN)
+    # Count unparsed
+    unparsed_count = sum(1 for r in downloaded
+                         if r.get("valid") and r.get("category") == "UNPARSED")
+    total_valid = sum(1 for r in downloaded if r.get("valid"))
+    success = total_valid - unparsed_count
 
-        # Propagate LLM flags
-        if args.no_llm:
-            os.environ["LLM_PROVIDER"] = "none"
-        elif args.llm_provider:
-            os.environ["LLM_PROVIDER"] = args.llm_provider
+    exit_code = EXIT_PARTIAL if unparsed_count > 0 else EXIT_OK
+    summary = {
+        "stage": "ocr",
+        "status": "ok" if exit_code == EXIT_OK else "partial",
+        "total": total_valid,
+        "success": success,
+        "cache_hit": cache_hit,
+        "cache_miss": cache_miss,
+    }
+    if exit_code == EXIT_PARTIAL:
+        unparsed_errors = [
+            {"path": os.path.basename(r.get("path", "")),
+             "reason": "UNPARSED"}
+            for r in downloaded
+            if r.get("valid") and r.get("category") == "UNPARSED"
+        ]
+        summary["errors"] = unparsed_errors[:10]
+        summary["errors_truncated"] = len(unparsed_errors) > 10
+        summary["errors_total"] = unparsed_count
 
-        sys.exit(_run_local_dir_mode(
-            input_dir=input_dir,
-            pdf_paths=pdf_paths,
-            output_dir=os.path.expanduser(args.output),
-            use_llm=(os.environ.get("LLM_PROVIDER", "bedrock") != "none"),
-            skip_preflight=args.skip_preflight,
-        ))
+    return {
+        "result": {
+            "_stage": "ocr",
+            "_written_at": datetime.datetime.now(CST).isoformat(),
+            "use_llm": ctx.use_llm,
+            "records": downloaded,
+            "failed": failed_from_download,
+            "skipped": skipped_from_download,
+        },
+        "summary": summary,
+        "exit_code": exit_code,
+    }
 
-    # Enforce --start / --end outside --postprocess-only / --input-dir (they were
-    # declared non-required so the postprocess-only path stays ergonomic, but the
-    # Gmail flow genuinely requires them).
-    if not args.postprocess_only and (not args.start or not args.end):
-        print(
-            "\nREMEDIATION: --start and --end are required for normal runs. "
-            "Pass --postprocess-only to skip Gmail and re-run Step 6-10 against "
-            "existing <output>/pdfs/. Or use --input-dir to process local PDFs.",
-            file=sys.stderr,
+
+def run_match(ctx: RunContext, ocr_state: dict) -> dict:
+    """Stage 4: Matching + dedup (Step 8)."""
+    say = _make_say(ctx.log)
+
+    records = ocr_state.get("records", [])
+    failed_from_download = ocr_state.get("failed", [])
+    skipped_from_download = ocr_state.get("skipped", [])
+
+    say("\n--- Step 8: matching (P1 remark / P2 date+amount / P3 date-only) ---",
+        stdout=False)
+    t0 = time.time()
+    matching_result = do_all_matching(records)
+    hotel_matched = len(matching_result["hotel"]["matched"])
+    rh_matched = len(matching_result["ridehailing"]["matched"])
+    hotel_unmatched_inv = len(matching_result["hotel"]["unmatched_invoices"])
+    hotel_unmatched_fol = len(matching_result["hotel"]["unmatched_folios"])
+    rh_unmatched_inv = len(matching_result["ridehailing"]["unmatched_invoices"])
+    rh_unmatched_rec = len(matching_result["ridehailing"]["unmatched_receipts"])
+    unpaired = hotel_unmatched_inv + hotel_unmatched_fol + rh_unmatched_inv + rh_unmatched_rec
+    say(
+        f"✓ Match: hotel {hotel_matched} pairs, "
+        f"ride-hailing {rh_matched} pairs, "
+        f"{unpaired} unpaired (in {time.time()-t0:.1f}s)"
+    )
+
+    # Compute reimbursable_records and ignored_records BEFORE returning.
+    # After JSON round-trip id() is meaningless, so we compute these lists
+    # here where we still have the original Python objects.
+    dedup_removed_ids = {id(r) for r in matching_result.get("dedup_removed", [])}
+    valid_records = [
+        d for d in records
+        if d.get("valid") and id(d) not in dedup_removed_ids
+    ]
+    ignored_records = [d for d in valid_records if d.get("category") == "IGNORED"]
+    reimbursable_records = [d for d in valid_records if d.get("category") != "IGNORED"]
+
+    # Count renamed files
+    renamed = sum(1 for r in records if r.get("valid") and r.get("category")
+                  and r.get("category") != "UNPARSED")
+
+    exit_code = EXIT_PARTIAL if unpaired > 0 else EXIT_OK
+    summary = {
+        "stage": "match",
+        "status": "ok" if exit_code == EXIT_OK else "partial",
+        "hotel_pairs": hotel_matched,
+        "ride_pairs": rh_matched,
+        "unpaired": unpaired,
+        "renamed": renamed,
+    }
+    if exit_code == EXIT_PARTIAL:
+        summary["errors_total"] = unpaired
+        summary["errors_truncated"] = False
+        summary["errors"] = []
+
+    return {
+        "result": {
+            "_stage": "match",
+            "_written_at": datetime.datetime.now(CST).isoformat(),
+            "matching_result": matching_result,
+            "downloaded_all": records,
+            "ignored_records": ignored_records,
+            "reimbursable_records": reimbursable_records,
+            "failed": failed_from_download,
+            "skipped": skipped_from_download,
+        },
+        "summary": summary,
+        "exit_code": exit_code,
+    }
+
+
+def run_report(ctx: RunContext, match_state: dict) -> dict:
+    """Stage 5: Write deliverables + zip + chat summary (Steps 8.5-10)."""
+    say = _make_say(ctx.log)
+
+    matching_result = match_state.get("matching_result", {})
+    downloaded_all = match_state.get("downloaded_all", [])
+    ignored_records = match_state.get("ignored_records", [])
+    reimbursable_records = match_state.get("reimbursable_records", [])
+    failed = match_state.get("failed", [])
+    skipped = match_state.get("skipped", [])
+
+    # Step 8.5: build aggregation
+    aggregation = build_aggregation(matching_result, reimbursable_records)
+
+    # Step 9.-1: expense_data.json
+    expense_data_path = os.path.join(ctx.output_dir, "expense_data.json")
+    write_expense_data_json(
+        expense_data_path,
+        matching_result=matching_result,
+        valid_records=reimbursable_records,
+        aggregation=aggregation,
+        data_source="gmail",
+        date_range=(ctx.args.start, ctx.args.end),
+        generator_tag=_generator_tag(),
+        batch_dir=ctx.output_dir,
+    )
+    say(f"✅ expense_data.json: {expense_data_path}", stdout=False)
+
+    # Step 9c: missing.json
+    missing_path = os.path.join(ctx.output_dir, "missing.json")
+    prev_hash = _previous_convergence_hash(ctx.output_dir)
+    missing_payload = write_missing_json(
+        missing_path,
+        batch_dir=ctx.output_dir,
+        iteration=ctx.iteration,
+        iteration_cap=ctx.args.iteration_cap,
+        matching_result=matching_result,
+        unparsed_records=matching_result.get("unparsed", []),
+        previous_convergence_hash=prev_hash,
+        run_start_date=ctx.args.start,
+        run_end_date=ctx.args.end,
+    )
+
+    # Step 9a: 下载报告.md
+    report_path = os.path.join(ctx.output_dir, "下载报告.md")
+    write_report_md(
+        report_path,
+        downloaded_all=downloaded_all, failed=failed, skipped=skipped,
+        matching_result=matching_result,
+        date_range=(ctx.args.start, ctx.args.end),
+        iteration=ctx.iteration,
+        supplemental=False,
+        aggregation=aggregation,
+        out_of_range_items=missing_payload.get("out_of_range_items", []),
+        ignored_records=ignored_records,
+    )
+    say(f"\n✅ Report:   {report_path}", stdout=False)
+
+    # Step 9b: 发票汇总.csv
+    csv_path = os.path.join(ctx.output_dir, "发票汇总.csv")
+    n_csv = write_summary_csv(csv_path, aggregation)
+    say(f"✅ CSV:      {csv_path}  ({n_csv} rows)", stdout=False)
+    say(f"✅ missing.json: {missing_path}  "
+        f"(status={missing_payload['status']}, "
+        f"next={missing_payload['recommended_next_action']}, "
+        f"items={len(missing_payload['items'])})",
+        stdout=False)
+    say("✓ Write: expense_data.json, 发票汇总.csv, 下载报告.md")
+
+    # Step 10: zip
+    this_run_paths = _collect_this_run_pdf_paths(downloaded_all)
+    leftover_count = _count_leftover_pdfs(ctx.pdfs_dir, this_run_paths)
+    if leftover_count > 0:
+        say(
+            f"ℹ️  跨批次残留：pdfs/ 目录里有 {leftover_count} 份 PDF 来自之前的批次，"
+            f"未打包进本次 zip（仍保留在磁盘上供审计）。"
+            f"如需清理：rm {ctx.pdfs_dir}/*.pdf 后重跑。",
+            stdout=False,
         )
+    zip_path = None
+    try:
+        zip_path = zip_output(ctx.output_dir, include_pdf_paths=this_run_paths)
+        say(f"✅ Zip:      {zip_path}", stdout=False)
+    except RuntimeError as e:
+        say(f"⚠️  zip skipped: {e}")
+
+    say(f"\n✅ PDFs:     {ctx.pdfs_dir}/ "
+        f"({sum(1 for d in downloaded_all if d.get('valid'))} files)",
+        stdout=False)
+
+    # Determine exit code
+    out_of_range = missing_payload.get("out_of_range_items", [])
+    has_unparsed = any(d.get("category") == "UNPARSED"
+                       for d in downloaded_all if d.get("valid"))
+    exit_code = EXIT_PARTIAL if (has_unparsed or failed or out_of_range) else EXIT_OK
+
+    summary = {
+        "stage": "report",
+        "status": "ok" if exit_code == EXIT_OK else "partial",
+        "total_amount": float(aggregation["grand_total"]),
+        "invoice_count": aggregation["voucher_count"],
+        "zip_path": zip_path or "",
+        "report_path": "下载报告.md",
+        "csv_path": "发票汇总.csv",
+    }
+    if exit_code == EXIT_PARTIAL:
+        errors = []
+        if out_of_range:
+            errors.append({"reason": f"{len(out_of_range)} out-of-range items"})
+        if has_unparsed:
+            errors.append({"reason": "UNPARSED records present"})
+        if failed:
+            errors.append({"reason": f"{len(failed)} download failures"})
+        summary["errors"] = errors[:10]
+        summary["errors_truncated"] = len(errors) > 10
+        summary["errors_total"] = len(errors)
+
+    return {
+        "result": {
+            "aggregation": aggregation,
+            "missing_payload": missing_payload,
+            "zip_path": zip_path,
+            "csv_path": csv_path,
+            "report_path": report_path,
+        },
+        "summary": summary,
+        "exit_code": exit_code,
+    }
+
+
+# ─── Drivers: _drive_oneshot and _drive_staged ────────────────────────────
+
+def _drive_staged(args, stage: str) -> None:
+    """--stage path: load prior state -> run_X -> write state -> print summary -> exit.
+
+    Note: CHAT_MESSAGE_START/END and CHAT_ATTACHMENTS sentinels are NOT emitted
+    in staged mode (except in the 'report' stage). The Agent reads the last-line
+    JSON summary from each stage and renders progress itself. The user-facing
+    chat summary is only relevant for the final deliverable.
+    """
+    # Propagate LLM flags
+    if args.no_llm:
+        os.environ["LLM_PROVIDER"] = "none"
+    elif args.llm_provider:
+        os.environ["LLM_PROVIDER"] = args.llm_provider
+    use_llm = os.environ.get("LLM_PROVIDER", "bedrock") != "none"
+
+    output_dir = os.path.expanduser(args.output)
+    pdfs_dir = os.path.join(output_dir, "pdfs")
+    state_dir = os.path.join(output_dir, "state")
+    os.makedirs(pdfs_dir, exist_ok=True)
+    os.makedirs(state_dir, exist_ok=True)
+
+    log_path = os.path.join(output_dir, "run.log")
+    log = open(log_path, "a")
+    import atexit as _atexit
+    _atexit.register(lambda f=log: (f.flush(), f.close()) if not f.closed else None)
+
+    iteration = 1  # staged mode is always initial run
+
+    ctx = RunContext(
+        args=args,
+        output_dir=output_dir,
+        pdfs_dir=pdfs_dir,
+        state_dir=state_dir,
+        log=log,
+        log_path=log_path,
+        use_llm=use_llm,
+        skill_dir=SKILL_DIR,
+        iteration=iteration,
+    )
+
+    # State file paths
+    STATE_FILES = {
+        "search": os.path.join(state_dir, "step1_messages.json"),
+        "download": os.path.join(state_dir, "step2_downloaded.json"),
+        "ocr": os.path.join(state_dir, "step3_ocr_results.json"),
+        "match": os.path.join(state_dir, "step4_match_results.json"),
+    }
+
+    # Dependency map: stage -> prior state file required
+    DEPENDENCIES = {
+        "download": "search",
+        "ocr": "download",
+        "match": "ocr",
+        "report": "match",
+    }
+
+    # Load prior state if needed
+    if stage in DEPENDENCIES:
+        prior_stage = DEPENDENCIES[stage]
+        prior_path = STATE_FILES[prior_stage]
+        prior_state = _load_state(prior_path)
+        if prior_state is None:
+            stage_names = {
+                "download": "step1_messages.json",
+                "ocr": "step2_downloaded.json",
+                "match": "step3_ocr_results.json",
+                "report": "step4_match_results.json",
+            }
+            print(
+                f"\nREMEDIATION: state/{stage_names[stage]} is missing in "
+                f"{output_dir}/. Run `--stage {prior_stage}` first.",
+                file=sys.stderr,
+            )
+            log.close()
+            sys.exit(EXIT_MISSING_STATE)
+    else:
+        prior_state = None
+
+    # Run the stage
+    if stage == "search":
+        result = run_search(ctx)
+    elif stage == "download":
+        result = run_download(ctx, prior_state)
+    elif stage == "ocr":
+        result = run_ocr(ctx, prior_state)
+    elif stage == "match":
+        result = run_match(ctx, prior_state)
+    elif stage == "report":
+        result = run_report(ctx, prior_state)
+    else:
+        # Should not happen — argparse validates choices
+        print(f"\nREMEDIATION: unknown stage '{stage}'.", file=sys.stderr)
+        log.close()
         sys.exit(EXIT_UNKNOWN)
 
-    # --- --postprocess-only: skip Gmail (Step 1-5), just redo Step 6-10 ---
-    if args.postprocess_only:
-        if args.iteration is not None:
-            print(
-                "\nREMEDIATION: --iteration is not supported with "
-                "--postprocess-only. The iteration number is auto-derived "
-                "from the existing missing.json in --output. Drop --iteration.",
-                file=sys.stderr,
-            )
-            sys.exit(EXIT_UNKNOWN)
-        # Propagate --no-llm / --llm-provider to env so the singleton picks it up.
-        if args.no_llm:
-            os.environ["LLM_PROVIDER"] = "none"
-        elif args.llm_provider:
-            os.environ["LLM_PROVIDER"] = args.llm_provider
-        sys.exit(_run_postprocess_only(
-            output_dir=os.path.expanduser(args.output),
-            use_llm=(os.environ.get("LLM_PROVIDER", "bedrock") != "none"),
-            iteration_cap=args.iteration_cap,
-            run_start_date=args.start,
-            run_end_date=args.end,
-        ))
+    # Write state file (all stages except report write to state/)
+    if stage in STATE_FILES and result["result"] is not None:
+        _write_state_atomic(STATE_FILES[stage], result["result"])
 
+    # Also persist root-level step3/step4 for supplemental compatibility
+    if stage == "search":
+        # Write step3_classified.json at root level (supplemental contract)
+        classified_path = os.path.join(output_dir, "step3_classified.json")
+        with open(classified_path, "w", encoding="utf-8") as f:
+            json.dump(
+                result["result"]["classified"],
+                f, ensure_ascii=False, indent=2, default=str,
+            )
+    elif stage == "download" and result["result"] is not None:
+        # Write step4_downloaded.json at root level (supplemental contract)
+        step4_path = os.path.join(output_dir, "step4_downloaded.json")
+        with open(step4_path, "w", encoding="utf-8") as f:
+            json.dump(result["result"], f, ensure_ascii=False, indent=2, default=str)
+
+    # Print summary as the last line on stdout (Agent reads lines[-1])
+    # default=str handles Decimal from build_aggregation's grand_total
+    print(json.dumps(result["summary"], ensure_ascii=False, default=str))
+    log.close()
+    sys.exit(result["exit_code"])
+
+
+def _drive_oneshot(args) -> None:
+    """No --stage path: chain all 5 in-memory, no state file reads.
+
+    This is the original main() pipeline path — behavior is byte-for-byte
+    identical to the pre-staged implementation.
+    """
     # --- Preflight ---
     if not args.skip_preflight:
         sys.path.insert(0, SCRIPT_DIR)
         from doctor import run_preflight
-        # In supplemental mode, LLM config failures are tolerated (Agent may have
-        # intentionally dropped creds); in initial mode, we want them to surface.
         pre_code = run_preflight(verbose=True)
         if pre_code != 0 and not args.supplemental:
             print("\nERROR: preflight failed. Fix the above or pass --skip-preflight.",
                   file=sys.stderr)
             sys.exit(EXIT_AUTH)
-        print()  # blank line between preflight and main output
+        print()
 
-    # --- Propagate CLI → env for llm_client singleton ---
+    # --- Propagate CLI -> env for llm_client singleton ---
     if args.no_llm:
         os.environ["LLM_PROVIDER"] = "none"
     elif args.llm_provider:
@@ -1707,9 +2245,6 @@ def main():
     os.makedirs(pdfs_dir, exist_ok=True)
     log_path = os.path.join(output_dir, "run.log")
     log = open(log_path, "a" if args.supplemental else "w")
-    # Ensure the log flushes + closes on interpreter exit, even if main() bails
-    # via an uncaught exception. Explicit log.close() calls below still work;
-    # atexit becomes a no-op once a file is already closed.
     import atexit as _atexit
     _atexit.register(lambda f=log: (f.flush(), f.close()) if not f.closed else None)
 
@@ -1738,12 +2273,6 @@ def main():
         stdout=False)
 
     # --- v5.7.2 output-dir preflight ---
-    # Warn — but do not block — when INITIAL run reuses a dir that already
-    # has prior-batch content. The v5.7.1 zip whitelist makes this safe for
-    # correctness, but mixing batches in one dir is confusing. SUPPLEMENTAL
-    # runs skip the warning because reusing the dir is by design. Agents
-    # should construct a fresh --output path per SKILL.md § Agent First-Run
-    # Procedure; this info line is the runtime safety net.
     if not args.supplemental:
         preflight = _inspect_existing_output_dir(output_dir)
         if not preflight["is_empty"]:
@@ -1864,8 +2393,6 @@ def main():
         say("\n--- Step 6: LLM OCR + classify + plausibility ---", stdout=False)
         t0 = time.time()
         try:
-            # max_workers intentionally omitted — reads LLM_OCR_CONCURRENCY env
-            # var, defaults to 5. Set LLM_OCR_CONCURRENCY=2 for Anthropic tier-1.
             analyses = analyze_pdf_batch(
                 downloaded,
                 use_llm=use_llm,
@@ -1895,7 +2422,6 @@ def main():
         say(f"  renamed {renamed}/{len(downloaded)} files", stdout=False)
     else:
         say("\n--- Step 6+7: skipped (LLM disabled) ---", stdout=False)
-        # Tag every record as UNPARSED so matching/CSV handles it consistently
         for rec in downloaded:
             if rec.get("valid"):
                 rec["category"] = "UNPARSED"
@@ -1910,7 +2436,6 @@ def main():
             stdout=False)
         downloaded_all = merged
     else:
-        # Initial run: step4 is just this run's downloaded
         downloaded_all = downloaded
 
     # --- Step 8: matching ---
@@ -1933,23 +2458,16 @@ def main():
 
     # --- Persist state before writing user-facing artifacts ---
     if not args.supplemental:
-        # Initial run — overwrite
         with open(step4_path, "w") as f:
             json.dump({"downloaded": downloaded_all, "failed": failed, "skipped": skipped},
                       f, ensure_ascii=False, indent=2, default=str)
 
     # --- Step 8.5: build aggregation (single source for CSV/MD/message) ---
-    # do_all_matching physically dedupes OCR-business-key duplicates; exclude
-    # those from valid_records so build_aggregation's completeness assertion
-    # sees the same record set the matching buckets were populated from.
     dedup_removed_ids = {id(r) for r in matching_result.get("dedup_removed", [])}
     valid_records = [
         d for d in downloaded_all
         if d.get("valid") and id(d) not in dedup_removed_ids
     ]
-    # v5.7 Unit 3: split IGNORED out before aggregation. matching and
-    # build_aggregation only see reimbursable records; ignored_records is
-    # passed separately to the report writer and OpenClaw summary (Unit 4).
     ignored_records = [d for d in valid_records if d.get("category") == "IGNORED"]
     reimbursable_records = [d for d in valid_records if d.get("category") != "IGNORED"]
     aggregation = build_aggregation(matching_result, reimbursable_records)
@@ -1968,8 +2486,7 @@ def main():
     )
     say(f"✅ expense_data.json: {expense_data_path}", stdout=False)
 
-    # --- Step 9c: write missing.json (first, so report can render
-    #     out_of_range_items[] subsection) ---
+    # --- Step 9c: write missing.json ---
     missing_path = os.path.join(output_dir, "missing.json")
     prev_hash = _previous_convergence_hash(output_dir)
     missing_payload = write_missing_json(
@@ -1980,7 +2497,7 @@ def main():
         matching_result=matching_result,
         unparsed_records=matching_result.get("unparsed", []),
         previous_convergence_hash=prev_hash,
-        run_start_date=args.start,    # v5.5 — cross-quarter routing
+        run_start_date=args.start,
         run_end_date=args.end,
     )
 
@@ -2008,14 +2525,9 @@ def main():
         f"items={len(missing_payload['items'])})",
         stdout=False)
 
-    # Single stdout progress line covering all three writers (expense_data +
-    # csv + md). Detailed per-artifact paths still land in run.log above.
     say("✓ Write: expense_data.json, 发票汇总.csv, 下载报告.md")
 
-    # --- Step 10: zip the output dir (DEC-6: degrade to None on failure) ---
-    # v5.7.1: pass include_pdf_paths so cross-batch leftovers in pdfs_dir
-    # (files from previous runs that accumulated across invocations) stay
-    # on disk for audit but don't get packaged into the deliverable zip.
+    # --- Step 10: zip ---
     this_run_paths = _collect_this_run_pdf_paths(downloaded_all)
     leftover_count = _count_leftover_pdfs(pdfs_dir, this_run_paths)
     if leftover_count > 0:
@@ -2036,13 +2548,6 @@ def main():
         stdout=False)
 
     # --- v5.8 Unit C: silent run_supplemental deferral ---
-    # Initial run (not --supplemental) with recommended_next_action ==
-    # "run_supplemental" emits NO user-facing output. The Agent reads the
-    # AGENT_HINT from stderr, runs the supplemental command, and only THAT
-    # run's print_openclaw_summary delivers CHAT_MESSAGE_*/CHAT_ATTACHMENTS
-    # to the user. Prevents the user from receiving two zips (an incomplete
-    # one now + a complete one after supplemental) whose CSV/MD/zip contents
-    # differ.
     if (not args.supplemental
             and missing_payload["recommended_next_action"] == "run_supplemental"):
         sys.stderr.write(
@@ -2056,8 +2561,7 @@ def main():
         log.close()
         sys.exit(EXIT_PARTIAL)
 
-    # --- Step 11: OpenClaw chat summary (stdout + run.log). MUST be called
-    #     before log.close() — writer=say dual-writes to the still-open log.
+    # --- Step 11: OpenClaw chat summary ---
     say("")
     print_openclaw_summary(
         aggregation,
@@ -2078,6 +2582,202 @@ def main():
     if has_unparsed or failed:
         sys.exit(EXIT_PARTIAL)
     sys.exit(EXIT_OK)
+
+
+def main():
+    ap = argparse.ArgumentParser(
+        description="Gmail Invoice Downloader — search, download, OCR, match, report.",
+    )
+    # --start / --end are required for normal runs. In --postprocess-only mode
+    # (Step 6-10 only, no Gmail) the date range is irrelevant; we check + enforce
+    # the non-postprocess-only case manually below so argparse doesn't reject
+    # the agent's probe-rescue invocation.
+    ap.add_argument("--start", required=False, help="Gmail date: 2026/01/01")
+    ap.add_argument("--end", required=False, help="Gmail date (exclusive): 2026/05/01")
+    ap.add_argument("--output", required=True, help="Output directory")
+    ap.add_argument("--creds", default=DEFAULT_CREDS)
+    ap.add_argument("--token", default=DEFAULT_TOKEN)
+    ap.add_argument("--max-results", type=int, default=1000)
+    ap.add_argument("--input-dir", default=None,
+                    help="Process PDFs from a local directory instead of Gmail. "
+                         "Mutually exclusive with --start/--end/--supplemental/--postprocess-only.")
+
+    # v5.3 supplemental / loop flags
+    ap.add_argument("--supplemental", action="store_true",
+                    help="Merge new downloads into existing step4_downloaded.json "
+                         "instead of overwriting. Used by Agent loop.")
+    ap.add_argument("--iteration", type=int, default=None,
+                    help="Loop iteration number (auto-incremented if omitted).")
+    ap.add_argument("--iteration-cap", type=int, default=3,
+                    help="Max loop iterations before status=max_iterations_reached.")
+    ap.add_argument("--query", default=None,
+                    help="Override default INVOICE_KEYWORDS (supplemental narrow search).")
+    ap.add_argument(
+        "--postprocess-only",
+        action="store_true",
+        help=(
+            "Skip Gmail search/download (Step 1-5). Re-run OCR + matching + "
+            "deliverables (Step 6-10) against existing <output>/pdfs/. Use "
+            "after curling a rescued PDF into pdfs/ (see SKILL.md auto-probe)."
+        ),
+    )
+
+    # v5.3 LLM provider flags
+    ap.add_argument("--no-llm", action="store_true",
+                    help="Skip LLM OCR entirely. All valid PDFs classified as UNPARSED, "
+                         "no vendor/amount/date extraction. For cost-sensitive dry runs.")
+    ap.add_argument(
+        "--llm-provider",
+        choices=[
+            "bedrock", "anthropic", "anthropic-compatible",
+            "openai", "openai-compatible", "none",
+        ],
+        default=None,
+        help="Override LLM_PROVIDER env var.",
+    )
+    # --ascii-names was declared in v5.3 but never implemented; removed to keep
+    # the CLI contract honest. If you need pinyin filenames later, pipe the CSV
+    # through a downstream renamer, or re-add with real implementation.
+
+    # v5.3 preflight
+    ap.add_argument("--skip-preflight", action="store_true",
+                    help="Skip doctor.py preflight checks (not recommended).")
+
+    # Staged execution (Agent progress display)
+    ap.add_argument(
+        "--stage",
+        choices=["search", "download", "ocr", "match", "report"],
+        default=None,
+        help="Run a single pipeline stage. State is persisted to <output>/state/. "
+             "Mutually exclusive with --supplemental/--input-dir/--postprocess-only/--no-llm.",
+    )
+
+    args = ap.parse_args()
+
+    # --- --stage mutex validation ---
+    if args.stage:
+        conflicts = []
+        if args.supplemental:
+            conflicts.append("--supplemental")
+        if args.input_dir:
+            conflicts.append("--input-dir")
+        if args.postprocess_only:
+            conflicts.append("--postprocess-only")
+        if args.no_llm:
+            conflicts.append("--no-llm")
+        if conflicts:
+            print(
+                f"\nREMEDIATION: --stage is mutually exclusive with "
+                f"{', '.join(conflicts)}. Use --stage for fresh runs only; "
+                f"other modes remain one-shot flows.",
+                file=sys.stderr,
+            )
+            sys.exit(EXIT_UNKNOWN)
+        # --stage requires --start and --end
+        if not args.start or not args.end:
+            print(
+                "\nREMEDIATION: --start and --end are required with --stage.",
+                file=sys.stderr,
+            )
+            sys.exit(EXIT_UNKNOWN)
+
+    # --- --input-dir: local directory mode (skip Gmail entirely) ---
+    if args.input_dir:
+        conflicts = []
+        if args.start:
+            conflicts.append("--start")
+        if args.end:
+            conflicts.append("--end")
+        if args.supplemental:
+            conflicts.append("--supplemental")
+        if args.postprocess_only:
+            conflicts.append("--postprocess-only")
+        if args.query:
+            conflicts.append("--query")
+        if args.iteration is not None:
+            conflicts.append("--iteration")
+        if conflicts:
+            print(
+                f"\nREMEDIATION: --input-dir is mutually exclusive with Gmail flags: "
+                f"{', '.join(conflicts)}. Use --input-dir alone to process local PDFs.",
+                file=sys.stderr,
+            )
+            sys.exit(EXIT_UNKNOWN)
+
+        # Validate input dir exists and has PDFs
+        input_dir = os.path.expanduser(args.input_dir)
+        if not os.path.isdir(input_dir):
+            print(
+                f"\nREMEDIATION: --input-dir path does not exist or is not a "
+                f"directory: {input_dir}",
+                file=sys.stderr,
+            )
+            sys.exit(EXIT_UNKNOWN)
+
+        pdf_paths = _scan_pdf_dir(input_dir)
+        if not pdf_paths:
+            print(
+                f"\nREMEDIATION: No PDF files found in {input_dir} (recursive scan).",
+                file=sys.stderr,
+            )
+            sys.exit(EXIT_UNKNOWN)
+
+        # Propagate LLM flags
+        if args.no_llm:
+            os.environ["LLM_PROVIDER"] = "none"
+        elif args.llm_provider:
+            os.environ["LLM_PROVIDER"] = args.llm_provider
+
+        sys.exit(_run_local_dir_mode(
+            input_dir=input_dir,
+            pdf_paths=pdf_paths,
+            output_dir=os.path.expanduser(args.output),
+            use_llm=(os.environ.get("LLM_PROVIDER", "bedrock") != "none"),
+            skip_preflight=args.skip_preflight,
+        ))
+
+    # Enforce --start / --end outside --postprocess-only / --input-dir (they were
+    # declared non-required so the postprocess-only path stays ergonomic, but the
+    # Gmail flow genuinely requires them).
+    if not args.postprocess_only and (not args.start or not args.end):
+        print(
+            "\nREMEDIATION: --start and --end are required for normal runs. "
+            "Pass --postprocess-only to skip Gmail and re-run Step 6-10 against "
+            "existing <output>/pdfs/. Or use --input-dir to process local PDFs.",
+            file=sys.stderr,
+        )
+        sys.exit(EXIT_UNKNOWN)
+
+    # --- --postprocess-only: skip Gmail (Step 1-5), just redo Step 6-10 ---
+    if args.postprocess_only:
+        if args.iteration is not None:
+            print(
+                "\nREMEDIATION: --iteration is not supported with "
+                "--postprocess-only. The iteration number is auto-derived "
+                "from the existing missing.json in --output. Drop --iteration.",
+                file=sys.stderr,
+            )
+            sys.exit(EXIT_UNKNOWN)
+        # Propagate --no-llm / --llm-provider to env so the singleton picks it up.
+        if args.no_llm:
+            os.environ["LLM_PROVIDER"] = "none"
+        elif args.llm_provider:
+            os.environ["LLM_PROVIDER"] = args.llm_provider
+        sys.exit(_run_postprocess_only(
+            output_dir=os.path.expanduser(args.output),
+            use_llm=(os.environ.get("LLM_PROVIDER", "bedrock") != "none"),
+            iteration_cap=args.iteration_cap,
+            run_start_date=args.start,
+            run_end_date=args.end,
+        ))
+
+    # --- --stage: staged pipeline mode ---
+    if hasattr(args, 'stage') and args.stage:
+        _drive_staged(args, args.stage)
+        return  # _drive_staged calls sys.exit(); this is unreachable
+
+    # --- Normal one-shot Gmail flow ---
+    _drive_oneshot(args)
 
 
 if __name__ == "__main__":
