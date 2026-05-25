@@ -1651,7 +1651,7 @@ all existing call sites that weren't triaged."
 - [ ] **Step 1: Confirm the current version and Outputs location**
 
 ```bash
-head -1 /Users/kentpeng/projects/gmail-invoice-downloader/SKILL.md
+head -1 ~/projects/gmail-invoice-downloader/SKILL.md
 grep -n "发票汇总.csv\|下载报告.md\|missing.json" SKILL.md | head -10
 ```
 
