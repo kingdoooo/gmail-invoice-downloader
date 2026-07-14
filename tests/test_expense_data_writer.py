@@ -1,4 +1,4 @@
-"""Tests for scripts/expense_data_writer.py — schema v1.0 JSON writer.
+"""Tests for scripts/expense_data_writer.py — schema v1.1 JSON writer.
 
 Fixtures mirror tests/test_postprocess.py::TestBuildAggregation: build
 records via _agg_record, run do_all_matching + build_aggregation to get
@@ -24,8 +24,8 @@ def _agg_record(category: str, ocr: dict, path: str = "x.pdf") -> dict:
 
 
 class TestSchemaVersion:
-    def test_schema_version_is_1_0(self):
-        assert SCHEMA_VERSION == "1.0"
+    def test_schema_version_is_1_1(self):
+        assert SCHEMA_VERSION == "1.1"
 
 
 class TestHotelPairGroup:
@@ -59,7 +59,7 @@ class TestHotelPairGroup:
         )
 
         payload = json.loads(out.read_text())
-        assert payload["schema_version"] == "1.0"
+        assert payload["schema_version"] == "1.1"
         assert payload["data_source"] == "gmail"
         # Writer normalized CLI YYYY/MM/DD → ISO YYYY-MM-DD
         assert payload["date_range"] == ["2026-01-01", "2026-04-01"]
@@ -348,7 +348,7 @@ class TestIntegrationSmoke:
         expense_data = tmp_path / "expense_data.json"
         assert expense_data.exists(), "expense_data.json not written by --postprocess"
         payload = json.loads(expense_data.read_text())
-        assert payload["schema_version"] == "1.0"
+        assert payload["schema_version"] == "1.1"
         assert payload["data_source"] == "gmail"
 
 
@@ -405,3 +405,136 @@ class TestStructuredProgressRail:
         assert "LLM provider:" not in out, (
             "LLM provider line leaked to stdout — should be log-only"
         )
+
+
+class TestLocationCityField:
+    def test_hotel_pair_prefers_folio_city_over_invoice_tax_id(self, tmp_path):
+        # locationCity = actual place of consumption. The folio's city is
+        # where the hotel IS; the invoice tax id is where the billing
+        # entity is REGISTERED (centralized billing can differ). Folio wins.
+        inv = _agg_record("HOTEL_INVOICE", {
+            "transactionAmount": 1280.00,
+            "transactionDate": "2026-03-19",
+            "remark": "HT-B",
+            "vendorName": "万怡集团开票主体",
+            "vendorTaxId": "91110000000000000X",  # 1101 -> Beijing (centralized billing HQ)
+        }, path=str(tmp_path / "pdfs" / "inv.pdf"))
+        fol = _agg_record("HOTEL_FOLIO", {
+            "balance": 1280.00,
+            "checkOutDate": "2026-03-19",
+            "confirmationNo": "HT-B",
+            "hotelName": "无锡万怡",
+            "city": "WUXI",  # where the stay actually happened
+        }, path=str(tmp_path / "pdfs" / "fol.pdf"))
+
+        matching = do_all_matching([inv, fol])
+        agg = build_aggregation(matching, [inv, fol])
+        out = tmp_path / "expense_data.json"
+        write_expense_data_json(
+            str(out), matching_result=matching, valid_records=[inv, fol],
+            aggregation=agg, data_source="gmail",
+            date_range=("2026/01/01", "2026/04/01"),
+            generator_tag="gmail-invoice-downloader@test", batch_dir=str(tmp_path),
+        )
+        payload = json.loads(out.read_text())
+        hotel_groups = [g for g in payload["groups"] if g["category"] == "HOTEL"]
+        assert hotel_groups[0]["locationCity"] == "Wuxi, Jiangsu"
+
+    def test_hotel_pair_falls_back_to_invoice_tax_id_when_folio_has_no_city(self, tmp_path):
+        inv = _agg_record("HOTEL_INVOICE", {
+            "transactionAmount": 1280.00,
+            "transactionDate": "2026-03-19",
+            "remark": "HT-C",
+            "vendorName": "无锡万怡",
+            "vendorTaxId": "913202MA1XXXXXXXXX",  # 3202 -> Wuxi
+        }, path=str(tmp_path / "pdfs" / "inv.pdf"))
+        fol = _agg_record("HOTEL_FOLIO", {
+            "balance": 1280.00,
+            "checkOutDate": "2026-03-19",
+            "confirmationNo": "HT-C",
+            "hotelName": "无锡万怡",
+        }, path=str(tmp_path / "pdfs" / "fol.pdf"))
+
+        matching = do_all_matching([inv, fol])
+        agg = build_aggregation(matching, [inv, fol])
+        out = tmp_path / "expense_data.json"
+        write_expense_data_json(
+            str(out), matching_result=matching, valid_records=[inv, fol],
+            aggregation=agg, data_source="gmail",
+            date_range=("2026/01/01", "2026/04/01"),
+            generator_tag="gmail-invoice-downloader@test", batch_dir=str(tmp_path),
+        )
+        payload = json.loads(out.read_text())
+        hotel_groups = [g for g in payload["groups"] if g["category"] == "HOTEL"]
+        assert hotel_groups[0]["locationCity"] == "Wuxi, Jiangsu"
+
+    def test_ridehailing_pair_prefers_receipt_city_over_invoice_tax_id(self, tmp_path):
+        inv = _agg_record("RIDEHAILING_INVOICE", {
+            "transactionAmount": 139.80,
+            "transactionDate": "2026-04-05",
+            "vendorName": "滴滴",
+            "vendorTaxId": "91110000000000000X",  # Beijing HQ -- must be ignored
+        }, path=str(tmp_path / "pdfs" / "didi_inv.pdf"))
+        rec = _agg_record("RIDEHAILING_RECEIPT", {
+            "totalAmount": 139.80,
+            "transactionDate": "2026-04-05",
+            "city": "南京",
+        }, path=str(tmp_path / "pdfs" / "didi_trip.pdf"))
+
+        matching = do_all_matching([inv, rec])
+        agg = build_aggregation(matching, [inv, rec])
+        out = tmp_path / "expense_data.json"
+        write_expense_data_json(
+            str(out), matching_result=matching, valid_records=[inv, rec],
+            aggregation=agg, data_source="gmail",
+            date_range=("2026-04-01", "2026-05-01"),
+            generator_tag="gmail-invoice-downloader@test", batch_dir=str(tmp_path),
+        )
+        payload = json.loads(out.read_text())
+        rh_groups = [g for g in payload["groups"] if g["category"] == "RIDEHAILING"]
+        assert rh_groups[0]["locationCity"] == "Nanjing, Jiangsu"
+
+    def test_single_doc_group_unresolvable_city_is_null(self, tmp_path):
+        meal = _agg_record("MEAL", {
+            "transactionAmount": 88.00,
+            "transactionDate": "2026-03-19",
+            "vendorName": "某餐厅",
+        }, path=str(tmp_path / "pdfs" / "meal.pdf"))
+
+        matching = do_all_matching([meal])
+        agg = build_aggregation(matching, [meal])
+        out = tmp_path / "expense_data.json"
+        write_expense_data_json(
+            str(out), matching_result=matching, valid_records=[meal],
+            aggregation=agg, data_source="gmail",
+            date_range=("2026/01/01", "2026/04/01"),
+            generator_tag="gmail-invoice-downloader@test", batch_dir=str(tmp_path),
+        )
+        payload = json.loads(out.read_text())
+        meal_groups = [g for g in payload["groups"] if g["category"] == "MEAL"]
+        assert meal_groups[0]["locationCity"] is None
+
+    def test_orphans_and_unparsed_have_no_location_city_key(self, tmp_path):
+        orphan_inv = _agg_record("HOTEL_INVOICE", {
+            "transactionAmount": 500.00,
+            "transactionDate": "2026-03-19",
+            "vendorTaxId": "913202MA1XXXXXXXXX",
+        }, path=str(tmp_path / "pdfs" / "orphan.pdf"))
+        # UNPARSED record (ocr=None) flows into matching_result["unparsed"]
+        unparsed = _agg_record("UNPARSED", None,
+                               path=str(tmp_path / "pdfs" / "broken.pdf"))
+
+        matching = do_all_matching([orphan_inv, unparsed])
+        agg = build_aggregation(matching, [orphan_inv, unparsed])
+        out = tmp_path / "expense_data.json"
+        write_expense_data_json(
+            str(out), matching_result=matching, valid_records=[orphan_inv, unparsed],
+            aggregation=agg, data_source="gmail",
+            date_range=("2026/01/01", "2026/04/01"),
+            generator_tag="gmail-invoice-downloader@test", batch_dir=str(tmp_path),
+        )
+        payload = json.loads(out.read_text())
+        assert len(payload["orphans"]) == 1
+        assert "locationCity" not in payload["orphans"][0]
+        assert len(payload["unparsed"]) == 1
+        assert "locationCity" not in payload["unparsed"][0]
