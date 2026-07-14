@@ -28,11 +28,11 @@ expense_data.json 是下游（quick-reimbursement-helper Stage C、outlook-invoi
 
 ## 组件 1：`scripts/core/location_city.py`（新模块）
 
-v5.8 本地新模块（非上游快照，登记进 `core/__init__.py` 的 Modifications 清单）。**不改动 `location.py`**——`extract_city` 与 `record["city"]` 语义保持原样，快照文件零修改。
+2026-07 本地新模块（非上游快照，登记进 `core/__init__.py` 的 Modifications 清单；不预占版本号——版本标签只在发布时更新 SKILL.md 第 1 行）。**不改动 `location.py`**——`extract_city` 与 `record["city"]` 语义保持原样，快照文件零修改。
 
 ### 静态表（三张新表 + 复用两张现有表）
 
-1. `CITY_PINYIN: Dict[str, str]` — 中文城市 → 拼音，约 140 条，与 `location.py` 的 `CITY_CODE_MAPPING` 同键集。
+1. `CITY_PINYIN: Dict[str, str]` — 中文城市 → 拼音，307 条（实测 `CITY_CODE_MAPPING` 全键集，初稿"约 140 条"为低估），与 `location.py` 的 `CITY_CODE_MAPPING` 同键集。
    来源：反转 reimbursement-helper `extension/src/utils/location.ts` 的 `englishToChinese` 表。
    - 丢弃别名键（Peking/Canton/Tsingtao/Tientsin），一城一拼音。
    - 西安取无撇号的 `Xian`。城市表统一 `^[A-Za-z]+$` 纯 ASCII（省表因 `Nei Mongol` 例外，见下）。
@@ -50,7 +50,7 @@ v5.8 本地新模块（非上游快照，登记进 `core/__init__.py` 的 Modifi
    直辖市前缀（11/12/31/50）不在此表——由 `to_location_city` 特判为城市名重复。
 3. `STATION_TO_CITY: Dict[str, str]` — 非同名站别名，仅 5 条：
    汉口→武汉、武昌→武汉、临平南→杭州、中川机场东→兰州、河东机场→银川。
-   （已逐条核对 reimbursement-helper `locationMapping` 全部约 150 站名：其余全部能被城市名最长前缀匹配覆盖，此表相对全表搬运零信息损失。）
+   （已程序化核对 reimbursement-helper `locationMapping` 全部 129 个站名：前缀匹配 + 这 5 条别名覆盖 129/129，此表相对全表搬运零信息损失。另已验证 `CITY_CODE_MAPPING` 的 307 个城市名之间不存在互为前缀的情况，前缀匹配无歧义风险。）
 4. 复用 `location.py` 现有的 `CITY_CODE_MAPPING`（城市→4 位城市码）与 `ENGLISH_TO_CHINESE_CITY`（英文城市名→中文，用于水单 "WUXI" 场景）。
 
 ### 函数（两个纯函数）
@@ -140,7 +140,7 @@ v5.3 从 `core/classify.py` 快照删除 `detect_meal_type` + `COFFEE_KEYWORDS`�
 4. **extract_location_city 分链**：网约车只信 LLM city 且税号不参与；TRAIN 走 arrivalStation；MEAL/MOBILE 走税号；水单英文 city "WUXI" 归一成功；三链全空返回 None（**不是杭州**）。
 5. **meal_type**：中文关键词（星巴克/瑞幸）与英文关键词（Starbucks/MANNER，大小写混排）命中→咖啡；非咖啡→值 ∈ {中餐, 晚餐}；None vendor→值 ∈ {中餐, 晚餐}。
 6. **writer**：配对组 locationCity 优先级（酒店发票优先/网约车行程单优先、主侧落空用副侧）；单据组取值；全空→null；MEAL 组 mealType 非空、非 MEAL 组为 null；orphans/unparsed 无这两个字段；`schema_version == "1.1"`。
-7. **既有断言更新**：`test_expense_data_writer.py`（27/62/351 行）、`test_postprocess.py:931`、`test_agent_contract.py:673` 的 `"1.0"` → `"1.1"`。`test_agent_contract.py` 中 missing.json 的 `"1.0"` 断言（1050/1064/1147/1389 行）**不动**。
+7. **既有断言更新**：仅 `test_expense_data_writer.py` 三处（28 行 `SCHEMA_VERSION`、62 行、351 行）`"1.0"` → `"1.1"`。（勘误：初稿曾列 `test_postprocess.py:931` 与 `test_agent_contract.py:673`，核对上下文后确认两处都是 missing.json 的断言，**不动**——missing.json 契约保持 v1.0。）
 
 ## 明确不做（YAGNI）
 

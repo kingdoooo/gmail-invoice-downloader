@@ -31,7 +31,7 @@
 | `scripts/expense_data_writer.py` (modify) | Import both new modules; compute `locationCity`/`mealType` per group in `_hotel_groups`, `_ridehailing_groups`, `_single_doc_groups`; bump `SCHEMA_VERSION`. |
 | `scripts/core/__init__.py` (modify) | Append Modifications-from-source note documenting the new local modules and the mealType/classify.py relationship. |
 | `CLAUDE.md` (modify) | Rewrite the "don't re-add during future snapshot sync" line to clarify writer-layer `meal_type.py` is an intentional, separate addition. |
-| `SKILL.md` (modify) | Update the one-line expense_data.json description (schema v1.0 → v1.1, mention new fields) and the output-tree comment. |
+| `SKILL.md` (modify) | Update the one-line expense_data.json description (schema v1.0 → v1.1, mention new fields). (The output-tree comment at line ~331 doesn't mention a schema version — no change needed there.) |
 | `tests/test_location_city.py` (new) | Table completeness, `to_location_city()`, `extract_location_city()`, station parsing. |
 | `tests/test_meal_type.py` (new) | Coffee keyword detection (Chinese + English, case-insensitivity), random branch bounds. |
 | `tests/test_expense_data_writer.py` (modify) | Schema version bump assertions; new assertions for `locationCity`/`mealType` per group type; orphans/unparsed exclusion. |
@@ -45,8 +45,8 @@
 - Test: `tests/test_location_city.py`
 
 **Interfaces:**
-- Consumes: `scripts.core.location.CITY_CODE_MAPPING` (dict, Chinese city name → 4-digit code string), `scripts.core.location.ENGLISH_TO_CHINESE_CITY` (dict, English → Chinese), both already defined in `scripts/core/location.py`.
-- Produces: `CITY_PINYIN: Dict[str, str]`, `PROVINCE_PINYIN: Dict[str, str]`, `MUNICIPALITY_PREFIXES: Tuple[str, ...]`, `to_location_city(chinese_city: Optional[str]) -> Optional[str]` — used by Task 3 and by `extract_location_city` in Task 2.
+- Consumes: `scripts.core.location.CITY_CODE_MAPPING` (dict, Chinese city name → 4-digit code string), already defined in `scripts/core/location.py`. (English→Chinese normalization is NOT needed here — Task 2's chain gets it via `core.location.get_llm_city`, which internally uses `ENGLISH_TO_CHINESE_CITY`.)
+- Produces: `CITY_PINYIN: Dict[str, str]`, `PROVINCE_PINYIN: Dict[str, str]`, `MUNICIPALITY_PREFIXES: Tuple[str, ...]`, `to_location_city(chinese_city: Optional[str]) -> Optional[str]` — consumed by Task 2's `extract_location_city` (and transitively by Task 4's writer wiring; Task 3 `meal_type.py` is standalone and does not use this module).
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -54,8 +54,6 @@ Create `tests/test_location_city.py`:
 
 ```python
 """Tests for scripts/core/location_city.py — locationCity static tables and conversion."""
-import pytest
-
 from core.location import CITY_CODE_MAPPING
 from core.location_city import (
     CITY_PINYIN,
@@ -65,9 +63,21 @@ from core.location_city import (
 
 
 class TestTableCompleteness:
-    def test_every_city_code_mapping_key_has_pinyin(self):
-        missing = [c for c in CITY_CODE_MAPPING if c not in CITY_PINYIN]
+    def test_city_pinyin_keys_exactly_match_city_code_mapping(self):
+        # Both directions: no missing cities (locationCity would silently be
+        # None) and no orphan entries (typo'd key that CITY_CODE_MAPPING
+        # can't resolve would be dead weight).
+        missing = sorted(set(CITY_CODE_MAPPING) - set(CITY_PINYIN))
+        extra = sorted(set(CITY_PINYIN) - set(CITY_CODE_MAPPING))
         assert missing == [], f"CITY_PINYIN missing entries for: {missing}"
+        assert extra == [], f"CITY_PINYIN has keys not in CITY_CODE_MAPPING: {extra}"
+
+    def test_every_city_code_mapping_key_produces_location_city(self):
+        # Spec test item 1: every known city must round-trip end-to-end,
+        # not merely have a CITY_PINYIN entry (also proves every province
+        # prefix in actual use resolves).
+        unresolved = [c for c in CITY_CODE_MAPPING if to_location_city(c) is None]
+        assert unresolved == [], f"to_location_city returned None for: {unresolved}"
 
     def test_all_city_pinyin_values_are_ascii_letters(self):
         non_ascii = {c: p for c, p in CITY_PINYIN.items() if not p.isalpha() or not p.isascii()}
@@ -113,7 +123,7 @@ class TestToLocationCity:
 
 - [ ] **Step 2: Run tests to verify they fail**
 
-Run: `cd scripts && python3 -m pytest ../tests/test_location_city.py -v`
+Run: `python3 -m pytest tests/test_location_city.py -v`
 Expected: FAIL with `ModuleNotFoundError: No module named 'core.location_city'`
 
 - [ ] **Step 3: Write the static tables and `to_location_city()`**
@@ -137,7 +147,7 @@ for the rationale.
 
 from typing import Dict, Optional
 
-from .location import CITY_CODE_MAPPING, ENGLISH_TO_CHINESE_CITY
+from .location import CITY_CODE_MAPPING
 
 # =============================================================================
 # City -> Pinyin
@@ -290,7 +300,7 @@ def to_location_city(chinese_city: Optional[str]) -> Optional[str]:
 
 - [ ] **Step 4: Run tests to verify they pass**
 
-Run: `cd scripts && python3 -m pytest ../tests/test_location_city.py -v`
+Run: `python3 -m pytest tests/test_location_city.py -v`
 Expected: All `TestTableCompleteness` and `TestToLocationCity` tests PASS. If `test_every_city_code_mapping_key_has_pinyin` fails, it will print the exact missing Chinese city names — add them to `CITY_PINYIN` and re-run.
 
 - [ ] **Step 5: Commit**
@@ -374,18 +384,18 @@ class TestExtractLocationCity:
 
 - [ ] **Step 2: Run tests to verify they fail**
 
-Run: `cd scripts && python3 -m pytest ../tests/test_location_city.py -v`
+Run: `python3 -m pytest tests/test_location_city.py -v`
 Expected: FAIL with `ImportError: cannot import name 'extract_location_city'`
 
 - [ ] **Step 3: Implement station parsing and the extraction chain**
 
-Append to `scripts/core/location_city.py` (add the import line to the existing `from .location import ...` and add these definitions at the end of the file):
+In `scripts/core/location_city.py`, extend the existing import (do not add a second import statement):
 
 ```python
-from .location import extract_city_from_tax_id, get_llm_city  # noqa: E402  (append to existing import)
+from .location import CITY_CODE_MAPPING, extract_city_from_tax_id, get_llm_city
 ```
 
-Then add:
+Then append these definitions at the end of the file:
 
 ```python
 # =============================================================================
@@ -468,7 +478,7 @@ def extract_location_city(ocr: Dict, category: str) -> Optional[str]:
 
 - [ ] **Step 4: Run tests to verify they pass**
 
-Run: `cd scripts && python3 -m pytest ../tests/test_location_city.py -v`
+Run: `python3 -m pytest tests/test_location_city.py -v`
 Expected: All tests PASS, including the new `TestResolveStationCity` and `TestExtractLocationCity` classes.
 
 - [ ] **Step 5: Commit**
@@ -535,7 +545,7 @@ class TestRandomAssignment:
 
 - [ ] **Step 2: Run tests to verify they fail**
 
-Run: `cd scripts && python3 -m pytest ../tests/test_meal_type.py -v`
+Run: `python3 -m pytest tests/test_meal_type.py -v`
 Expected: FAIL with `ModuleNotFoundError: No module named 'core.meal_type'`
 
 - [ ] **Step 3: Implement the module**
@@ -585,7 +595,7 @@ def assign_meal_type(vendor_name: Optional[str]) -> str:
 
 - [ ] **Step 4: Run tests to verify they pass**
 
-Run: `cd scripts && python3 -m pytest ../tests/test_meal_type.py -v`
+Run: `python3 -m pytest tests/test_meal_type.py -v`
 Expected: All tests PASS.
 
 - [ ] **Step 5: Commit**
@@ -802,7 +812,7 @@ class TestMealTypeField:
 
 - [ ] **Step 2: Run tests to verify they fail**
 
-Run: `cd scripts && python3 -m pytest ../tests/test_expense_data_writer.py -v`
+Run: `python3 -m pytest tests/test_expense_data_writer.py -v`
 Expected: FAIL — schema version assertions fail (still "1.0" in source), and `KeyError: 'locationCity'` / `KeyError: 'mealType'` in the new tests.
 
 - [ ] **Step 3: Implement the writer changes**
@@ -851,14 +861,27 @@ Add the same two keys to its `groups.append({...})` dict:
             "mealType":     meal_type,
 ```
 
-In `_single_doc_groups`, after the existing `confidence = ...` / `if category == "UNKNOWN" or ocr == {}: ...` block and before `groups.append({...})`, add:
+In `_single_doc_groups`, after the existing `confidence = ...` / `if category == "UNKNOWN" or ocr == {}: ...` block and before `groups.append({...})`, add (note: `vendor` reuses the exact same fallback chain the group's `"vendor"` key already uses, hoisted into a variable so mealType and the emitted vendor never disagree — per the spec, mealType's input is "the group's computed vendor value", not `ocr.vendorName` alone):
 
 ```python
+            vendor = ocr.get("vendorName") or ocr.get("hotelName") or rec.get("merchant") or "—"
             location_city = extract_location_city(ocr, category)
-            meal_type = assign_meal_type(ocr.get("vendorName")) if category == "MEAL" else None
+            meal_type = assign_meal_type(vendor) if category == "MEAL" else None
 ```
 
-Add the same two keys to its `groups.append({...})` dict:
+In the `groups.append({...})` dict, replace the existing inline vendor expression:
+
+```python
+                "vendor":       ocr.get("vendorName") or ocr.get("hotelName") or rec.get("merchant") or "—",
+```
+
+with:
+
+```python
+                "vendor":       vendor,
+```
+
+and add the two new keys:
 
 ```python
                 "locationCity": location_city,
@@ -869,13 +892,13 @@ Do **not** touch `_orphans` or `_unparsed` — they must not gain these keys.
 
 - [ ] **Step 4: Run tests to verify they pass**
 
-Run: `cd scripts && python3 -m pytest ../tests/test_expense_data_writer.py -v`
+Run: `python3 -m pytest tests/test_expense_data_writer.py -v`
 Expected: All tests PASS, including the pre-existing `TestHotelPairGroup` / `TestRideHailingPairGroup` tests (unaffected by the new keys) and the new `TestLocationCityField` / `TestMealTypeField` classes.
 
 - [ ] **Step 5: Run the full test suite to check for regressions**
 
-Run: `cd /Users/kentpeng/projects/gmail-invoice-downloader && python3 -m pytest tests/ -q`
-Expected: All ~195+ tests PASS. If any other test asserts `schema_version == "1.0"` for expense_data.json specifically (not missing.json), it needs the same `"1.1"` update — check the failure output carefully; do NOT touch missing.json assertions.
+Run: `python3 -m pytest tests/ -q` (from the repo root of the checkout you are editing — do NOT cd to another checkout)
+Expected: All tests PASS (384 before this feature; CLAUDE.md's "195 tests" line is stale). If any other test asserts `schema_version == "1.0"` for expense_data.json specifically (not missing.json), it needs the same `"1.1"` update — check the failure output carefully; do NOT touch missing.json assertions. Known other expense_data.json consumers that do NOT assert schema_version (no change needed): `tests/test_local_input_dir.py:261` (asserts `data_source` only), `tests/test_agent_contract.py:1666` (asserts existence only).
 
 - [ ] **Step 6: Commit**
 
@@ -914,11 +937,11 @@ New:
   (gmail-invoice-downloader v5.3 — all meals classified as MEAL, no random
   early/mid/late assignment). classify.py itself is NOT re-modified — see
   location_city.py / meal_type.py below.
-- location_city.py (new, v5.8, NOT from upstream): locationCity computation
+- location_city.py (new, 2026-07, NOT from upstream): locationCity computation
   for expense_data.json schema v1.1. Static pinyin/province tables +
   deterministic Chinese-city -> "Pinyin, Province" conversion. No default-
   city fallback (returns None when unresolvable).
-- meal_type.py (new, v5.8, NOT from upstream): mealType computation for
+- meal_type.py (new, 2026-07, NOT from upstream): mealType computation for
   expense_data.json schema v1.1. Reintroduces upstream's coffee-keyword
   detection + random meal-slot assignment, but at the writer layer instead
   of the classification layer — classify.py's v5.3 removal is unaffected.
@@ -935,7 +958,7 @@ Old:
 
 New:
 ```
-- `classify.py` / `matching.py` / `location.py` — snapshot. **`classify.py` has one local modification**: `detect_meal_type` + `COFFEE_KEYWORDS` removed (non-deterministic meal assignment doesn't belong in the classification layer). Don't re-add to `classify.py` during future snapshot sync — but note `scripts/core/meal_type.py` (v5.8, local-only, not upstream) intentionally reintroduces the same coffee-detection + random-assignment behavior one layer up, at `expense_data.json` write time. That's a deliberate product decision for the JSON consumer, not a reversal of the classify.py call.
+- `classify.py` / `matching.py` / `location.py` — snapshot. **`classify.py` has one local modification**: `detect_meal_type` + `COFFEE_KEYWORDS` removed (non-deterministic meal assignment doesn't belong in the classification layer). Don't re-add to `classify.py` during future snapshot sync — but note `scripts/core/meal_type.py` (2026-07, local-only, not upstream) intentionally reintroduces the same coffee-detection + random-assignment behavior one layer up, at `expense_data.json` write time. That's a deliberate product decision for the JSON consumer, not a reversal of the classify.py call.
 ```
 
 - [ ] **Step 3: Update `SKILL.md`'s expense_data.json description**
@@ -954,7 +977,7 @@ New:
 
 - [ ] **Step 4: Run the full test suite one more time**
 
-Run: `cd /Users/kentpeng/projects/gmail-invoice-downloader && python3 -m pytest tests/ -q`
+Run: `python3 -m pytest tests/ -q` (from the repo root of the checkout you are editing — do NOT cd to another checkout)
 Expected: All tests PASS (docs-only changes shouldn't affect test outcomes, but confirms nothing broke).
 
 - [ ] **Step 5: Commit**
