@@ -1,24 +1,25 @@
-# expense_data.json locationCity + mealType Implementation Plan
+# expense_data.json locationCity Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Add two new fields to every `groups[]` entry in `expense_data.json` — `locationCity` (pinyin `"City, Province"`, e.g. `"Wuxi, Jiangsu"`) and `mealType` (`"咖啡"` / `"中餐"` / `"晚餐"` / `null`) — computed deterministically at write time from static lookup tables, with no silent city fallback.
+> **Scope change (2026-07-14 final):** the original plan also added a `mealType` field. That was cut after a second review round — meal-type assignment (coffee detection + random 中餐/晚餐) is a Concur-specific concern and moved to the future Concur submission Skill. Full logic spec + reference implementation handed off in `docs/handoff/2026-07-14-meal-type-for-concur-skill.md`. This plan is locationCity only.
 
-**Architecture:** Two new pure-function modules (`scripts/core/location_city.py`, `scripts/core/meal_type.py`) sit beside the existing `scripts/core/location.py` snapshot without modifying it. `scripts/expense_data_writer.py` calls into both modules when building each group, bumping `SCHEMA_VERSION` from `"1.0"` to `"1.1"`. No changes to `postprocess.py`'s Step 6 OCR pipeline, no new LLM prompt fields, no new dependencies.
+**Goal:** Add a `locationCity` field (pinyin `"City, Province"`, e.g. `"Wuxi, Jiangsu"`) to every `groups[]` entry in `expense_data.json`, computed deterministically at write time from static lookup tables, with no silent city fallback.
 
-**Tech Stack:** Python 3.10+ stdlib only (`random`, `re` already used elsewhere in `core/location.py`). Test with `pytest`.
+**Architecture:** One new pure-function module (`scripts/core/location_city.py`) sits beside the existing `scripts/core/location.py` snapshot without modifying it. `scripts/expense_data_writer.py` calls into it when building each group, bumping `SCHEMA_VERSION` from `"1.0"` to `"1.1"`. No changes to `postprocess.py`'s Step 6 OCR pipeline, no new LLM prompt fields, no new dependencies.
+
+**Tech Stack:** Python 3.10+ stdlib only. Test with `pytest`.
 
 ## Global Constraints
 
 - Separator between city and province is exactly `", "` (comma + space): `"Wuxi, Jiangsu"`, `"Shanghai, Shanghai"`.
 - Autonomous regions use official romanization: Guangxi, Xizang, Xinjiang, "Nei Mongol" (contains a space), Ningxia.
 - When city cannot be determined, `locationCity` is JSON `null` — never fall back to a default city (no "Hangzhou" silent fallback, unlike `core/location.py`'s `extract_city`).
-- `core/location.py`, `core/classify.py`, `core/matching.py` are upstream snapshots — **do not modify them**. New logic goes in new local-only modules.
-- `mealType` is only non-null for `category == "MEAL"` groups; all other categories (including HOTEL/RIDEHAILING pairs) get `null`.
-- `orphans[]` and `unparsed[]` entries do NOT get either new field — only `groups[]`.
+- `core/location.py`, `core/classify.py`, `core/matching.py` are upstream snapshots — **do not modify them**. New logic goes in a new local-only module.
+- `orphans[]` and `unparsed[]` entries do NOT get the new field — only `groups[]`.
 - `SCHEMA_VERSION` bumps `"1.0"` → `"1.1"` in `scripts/expense_data_writer.py`. `missing.json`'s separate `schema_version` stays `"1.0"` — do not touch any missing.json test assertion.
 - No new dependencies (no pypinyin). No OCR prompt changes.
-- Coffee keyword list is copied verbatim from `~/reimbursement-helper/backend/agent/utils/classify.py`'s `COFFEE_KEYWORDS`: 8 Chinese + 7 English terms, case-insensitive substring match via `.lower()`.
+- Do NOT implement any mealType/coffee-keyword logic in this repo — that is the Concur Skill's job (see handoff doc above).
 
 ---
 
@@ -27,14 +28,11 @@
 | File | Responsibility |
 |---|---|
 | `scripts/core/location_city.py` (new) | Static tables (`CITY_PINYIN`, `PROVINCE_PINYIN`, `STATION_TO_CITY`) + two pure functions: `to_location_city()` and `extract_location_city()`. No upstream snapshot conflict — new local module. |
-| `scripts/core/meal_type.py` (new) | `COFFEE_KEYWORDS` constant + `assign_meal_type()` pure function. |
-| `scripts/expense_data_writer.py` (modify) | Import both new modules; compute `locationCity`/`mealType` per group in `_hotel_groups`, `_ridehailing_groups`, `_single_doc_groups`; bump `SCHEMA_VERSION`. |
-| `scripts/core/__init__.py` (modify) | Append Modifications-from-source note documenting the new local modules and the mealType/classify.py relationship. |
-| `CLAUDE.md` (modify) | Rewrite the "don't re-add during future snapshot sync" line to clarify writer-layer `meal_type.py` is an intentional, separate addition. |
-| `SKILL.md` (modify) | Update the one-line expense_data.json description (schema v1.0 → v1.1, mention new fields). (The output-tree comment at line ~331 doesn't mention a schema version — no change needed there.) |
+| `scripts/expense_data_writer.py` (modify) | Import the new module; compute `locationCity` per group in `_hotel_groups`, `_ridehailing_groups`, `_single_doc_groups`; bump `SCHEMA_VERSION`. |
+| `scripts/core/__init__.py` (modify) | Append Modifications-from-source note documenting the new local module. |
+| `SKILL.md` (modify) | Update the one-line expense_data.json description (schema v1.0 → v1.1, mention locationCity). (The output-tree comment at line ~331 doesn't mention a schema version — no change needed there.) |
 | `tests/test_location_city.py` (new) | Table completeness, `to_location_city()`, `extract_location_city()`, station parsing. |
-| `tests/test_meal_type.py` (new) | Coffee keyword detection (Chinese + English, case-insensitivity), random branch bounds. |
-| `tests/test_expense_data_writer.py` (modify) | Schema version bump assertions; new assertions for `locationCity`/`mealType` per group type; orphans/unparsed exclusion. |
+| `tests/test_expense_data_writer.py` (modify) | Schema version bump assertions; new assertions for `locationCity` per group type; orphans/unparsed exclusion. |
 
 ---
 
@@ -46,7 +44,7 @@
 
 **Interfaces:**
 - Consumes: `scripts.core.location.CITY_CODE_MAPPING` (dict, Chinese city name → 4-digit code string), already defined in `scripts/core/location.py`. (English→Chinese normalization is NOT needed here — Task 2's chain gets it via `core.location.get_llm_city`, which internally uses `ENGLISH_TO_CHINESE_CITY`.)
-- Produces: `CITY_PINYIN: Dict[str, str]`, `PROVINCE_PINYIN: Dict[str, str]`, `MUNICIPALITY_PREFIXES: Tuple[str, ...]`, `to_location_city(chinese_city: Optional[str]) -> Optional[str]` — consumed by Task 2's `extract_location_city` (and transitively by Task 4's writer wiring; Task 3 `meal_type.py` is standalone and does not use this module).
+- Produces: `CITY_PINYIN: Dict[str, str]`, `PROVINCE_PINYIN: Dict[str, str]`, `MUNICIPALITY_PREFIXES: Tuple[str, ...]`, `to_location_city(chinese_city: Optional[str]) -> Optional[str]` — consumed by Task 2's `extract_location_city` (and transitively by Task 3's writer wiring).
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -490,132 +488,16 @@ git commit -m "feat(core): add station resolution + extract_location_city() chai
 
 ---
 
-## Task 3: `meal_type.py` — coffee detection + random assignment
 
-**Files:**
-- Create: `scripts/core/meal_type.py`
-- Test: `tests/test_meal_type.py`
-
-**Interfaces:**
-- Consumes: nothing from other new modules (standalone).
-- Produces: `COFFEE_KEYWORDS: List[str]`, `assign_meal_type(vendor_name: Optional[str]) -> str` — used by Task 4 (`expense_data_writer.py`).
-
-- [ ] **Step 1: Write the failing tests**
-
-Create `tests/test_meal_type.py`:
-
-```python
-"""Tests for scripts/core/meal_type.py — mealType assignment for expense_data.json."""
-from core.meal_type import COFFEE_KEYWORDS, assign_meal_type
-
-
-class TestCoffeeDetection:
-    def test_chinese_keyword_starbucks_cn(self):
-        assert assign_meal_type("星巴克咖啡有限公司") == "咖啡"
-
-    def test_chinese_keyword_luckin(self):
-        assert assign_meal_type("瑞幸咖啡北京有限公司") == "咖啡"
-
-    def test_english_keyword_case_insensitive(self):
-        assert assign_meal_type("STARBUCKS COFFEE CO LTD") == "咖啡"
-        assert assign_meal_type("manner coffee") == "咖啡"
-
-    def test_all_keywords_are_present(self):
-        expected = {
-            "咖啡", "星巴克", "瑞幸", "茵赫", "提姆", "意百", "咖世家", "库迪",
-            "Starbucks", "Luckin", "MANNER", "Peet", "Costa", "Coffee", "coffee",
-        }
-        assert set(COFFEE_KEYWORDS) == expected
-
-
-class TestRandomAssignment:
-    def test_non_coffee_vendor_returns_lunch_or_dinner(self):
-        for _ in range(50):
-            result = assign_meal_type("无锡茵赫餐饮管理有限公司".replace("茵赫", "某餐厅"))
-            assert result in ("中餐", "晚餐")
-
-    def test_none_vendor_returns_lunch_or_dinner(self):
-        for _ in range(50):
-            assert assign_meal_type(None) in ("中餐", "晚餐")
-
-    def test_empty_string_vendor_returns_lunch_or_dinner(self):
-        for _ in range(50):
-            assert assign_meal_type("") in ("中餐", "晚餐")
-```
-
-- [ ] **Step 2: Run tests to verify they fail**
-
-Run: `python3 -m pytest tests/test_meal_type.py -v`
-Expected: FAIL with `ModuleNotFoundError: No module named 'core.meal_type'`
-
-- [ ] **Step 3: Implement the module**
-
-Create `scripts/core/meal_type.py`:
-
-```python
-"""
-mealType assignment for expense_data.json (schema v1.1).
-
-New local module — NOT part of the reimbursement-helper snapshot, and
-deliberately separate from core/classify.py (which had its own
-detect_meal_type + COFFEE_KEYWORDS removed in v5.3 because non-deterministic
-meal-type assignment doesn't belong in the classification layer). This
-module reintroduces the same behavior one layer up, at expense_data.json
-write time — a product decision for the JSON consumer, not a classification
-concern. See docs/superpowers/specs/2026-07-14-expense-data-location-city-meal-type-design.md.
-
-Keyword list copied verbatim from
-~/reimbursement-helper/backend/agent/utils/classify.py::COFFEE_KEYWORDS.
-"""
-
-import random
-from typing import List, Optional
-
-COFFEE_KEYWORDS: List[str] = [
-    "咖啡", "星巴克", "瑞幸", "茵赫", "提姆", "意百", "咖世家", "库迪",
-    "Starbucks", "Luckin", "MANNER", "Peet", "Costa", "Coffee", "coffee",
-]
-
-_NON_COFFEE_MEAL_TYPES = ("中餐", "晚餐")
-
-
-def assign_meal_type(vendor_name: Optional[str]) -> str:
-    """Return "咖啡" if vendor_name matches a coffee keyword, else a random
-    choice between "中餐" and "晚餐". Never returns "早餐" — breakfast isn't
-    part of this rotation.
-    """
-    if vendor_name:
-        lowered = vendor_name.lower()
-        for keyword in COFFEE_KEYWORDS:
-            if keyword.lower() in lowered:
-                return "咖啡"
-
-    return random.choice(_NON_COFFEE_MEAL_TYPES)
-```
-
-- [ ] **Step 4: Run tests to verify they pass**
-
-Run: `python3 -m pytest tests/test_meal_type.py -v`
-Expected: All tests PASS.
-
-- [ ] **Step 5: Commit**
-
-```bash
-git add scripts/core/meal_type.py tests/test_meal_type.py
-git commit -m "feat(core): add meal_type coffee detection + random assignment"
-```
-
----
-
-## Task 4: Wire both fields into `expense_data_writer.py`
+## Task 3: Wire locationCity into `expense_data_writer.py`
 
 **Files:**
 - Modify: `scripts/expense_data_writer.py`
 - Modify: `tests/test_expense_data_writer.py`
 
 **Interfaces:**
-- Consumes: `core.location_city.extract_location_city(ocr: Dict, category: str) -> Optional[str]` (Task 2), `core.meal_type.assign_meal_type(vendor_name: Optional[str]) -> str` (Task 3).
-- Produces: every dict in `payload["groups"]` gains `"locationCity"` and `"mealType"` keys. `SCHEMA_VERSION` becomes `"1.1"`.
+- Consumes: `core.location_city.extract_location_city(ocr: Dict, category: str) -> Optional[str]` (Task 2).
+- Produces: every dict in `payload["groups"]` gains a `"locationCity"` key. `SCHEMA_VERSION` becomes `"1.1"`.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -758,70 +640,19 @@ class TestLocationCityField:
         payload = json.loads(out.read_text())
         assert len(payload["orphans"]) == 1
         assert "locationCity" not in payload["orphans"][0]
-        assert "mealType" not in payload["orphans"][0]
-
-
-class TestMealTypeField:
-    def test_meal_group_has_non_null_meal_type(self, tmp_path):
-        meal = _agg_record("MEAL", {
-            "transactionAmount": 88.00,
-            "transactionDate": "2026-03-19",
-            "vendorName": "星巴克咖啡",
-        }, path=str(tmp_path / "pdfs" / "meal.pdf"))
-
-        matching = do_all_matching([meal])
-        agg = build_aggregation(matching, [meal])
-        out = tmp_path / "expense_data.json"
-        write_expense_data_json(
-            str(out), matching_result=matching, valid_records=[meal],
-            aggregation=agg, data_source="gmail",
-            date_range=("2026/01/01", "2026/04/01"),
-            generator_tag="gmail-invoice-downloader@test", batch_dir=str(tmp_path),
-        )
-        payload = json.loads(out.read_text())
-        meal_groups = [g for g in payload["groups"] if g["category"] == "MEAL"]
-        assert meal_groups[0]["mealType"] == "咖啡"
-
-    def test_non_meal_group_meal_type_is_null(self, tmp_path):
-        inv = _agg_record("HOTEL_INVOICE", {
-            "transactionAmount": 1280.00,
-            "transactionDate": "2026-03-19",
-            "remark": "HT-D",
-            "vendorName": "无锡万怡",
-        }, path=str(tmp_path / "pdfs" / "inv.pdf"))
-        fol = _agg_record("HOTEL_FOLIO", {
-            "balance": 1280.00,
-            "checkOutDate": "2026-03-19",
-            "confirmationNo": "HT-D",
-            "hotelName": "无锡万怡",
-        }, path=str(tmp_path / "pdfs" / "fol.pdf"))
-
-        matching = do_all_matching([inv, fol])
-        agg = build_aggregation(matching, [inv, fol])
-        out = tmp_path / "expense_data.json"
-        write_expense_data_json(
-            str(out), matching_result=matching, valid_records=[inv, fol],
-            aggregation=agg, data_source="gmail",
-            date_range=("2026/01/01", "2026/04/01"),
-            generator_tag="gmail-invoice-downloader@test", batch_dir=str(tmp_path),
-        )
-        payload = json.loads(out.read_text())
-        hotel_groups = [g for g in payload["groups"] if g["category"] == "HOTEL"]
-        assert hotel_groups[0]["mealType"] is None
 ```
 
 - [ ] **Step 2: Run tests to verify they fail**
 
 Run: `python3 -m pytest tests/test_expense_data_writer.py -v`
-Expected: FAIL — schema version assertions fail (still "1.0" in source), and `KeyError: 'locationCity'` / `KeyError: 'mealType'` in the new tests.
+Expected: FAIL — schema version assertions fail (still "1.0" in source), and `KeyError: 'locationCity'` in the new tests.
 
 - [ ] **Step 3: Implement the writer changes**
 
-In `scripts/expense_data_writer.py`, add imports near the top (after the existing imports, before `SCHEMA_VERSION`):
+In `scripts/expense_data_writer.py`, add an import near the top (after the existing imports, before `SCHEMA_VERSION`):
 
 ```python
 from core.location_city import extract_location_city
-from core.meal_type import assign_meal_type
 ```
 
 Change:
@@ -837,63 +668,44 @@ In `_hotel_groups`, after the existing `remark_flags = ...` line and before the 
 
 ```python
         location_city = extract_location_city(inv_ocr, "HOTEL_INVOICE") or extract_location_city(fol_ocr, "HOTEL_FOLIO")
-        meal_type = None  # HOTEL groups are never MEAL category
 ```
 
-Then add two keys to the appended dict (inside the existing `groups.append({...})` call, alongside the other top-level keys such as `"category"`, `"date"`):
+Then add the key to the appended dict (inside the existing `groups.append({...})` call, alongside the other top-level keys such as `"category"`, `"date"`):
 
 ```python
             "locationCity": location_city,
-            "mealType":     meal_type,
 ```
 
 In `_ridehailing_groups`, after the existing `remark_flags = ...` line and before `groups.append({...})`, add:
 
 ```python
         location_city = extract_location_city(rec_ocr, "RIDEHAILING_RECEIPT") or extract_location_city(inv_ocr, "RIDEHAILING_INVOICE")
-        meal_type = None  # RIDEHAILING groups are never MEAL category
 ```
 
-Add the same two keys to its `groups.append({...})` dict:
+Add the same key to its `groups.append({...})` dict:
 
 ```python
             "locationCity": location_city,
-            "mealType":     meal_type,
 ```
 
-In `_single_doc_groups`, after the existing `confidence = ...` / `if category == "UNKNOWN" or ocr == {}: ...` block and before `groups.append({...})`, add (note: `vendor` reuses the exact same fallback chain the group's `"vendor"` key already uses, hoisted into a variable so mealType and the emitted vendor never disagree — per the spec, mealType's input is "the group's computed vendor value", not `ocr.vendorName` alone):
+In `_single_doc_groups`, after the existing `confidence = ...` / `if category == "UNKNOWN" or ocr == {}: ...` block and before `groups.append({...})`, add:
 
 ```python
-            vendor = ocr.get("vendorName") or ocr.get("hotelName") or rec.get("merchant") or "—"
             location_city = extract_location_city(ocr, category)
-            meal_type = assign_meal_type(vendor) if category == "MEAL" else None
 ```
 
-In the `groups.append({...})` dict, replace the existing inline vendor expression:
-
-```python
-                "vendor":       ocr.get("vendorName") or ocr.get("hotelName") or rec.get("merchant") or "—",
-```
-
-with:
-
-```python
-                "vendor":       vendor,
-```
-
-and add the two new keys:
+Add the same key to its `groups.append({...})` dict:
 
 ```python
                 "locationCity": location_city,
-                "mealType":     meal_type,
 ```
 
-Do **not** touch `_orphans` or `_unparsed` — they must not gain these keys.
+Do **not** touch `_orphans` or `_unparsed` — they must not gain this key. Do **not** add any mealType logic — that moved to the Concur Skill (see the scope-change note at the top of this plan).
 
 - [ ] **Step 4: Run tests to verify they pass**
 
 Run: `python3 -m pytest tests/test_expense_data_writer.py -v`
-Expected: All tests PASS, including the pre-existing `TestHotelPairGroup` / `TestRideHailingPairGroup` tests (unaffected by the new keys) and the new `TestLocationCityField` / `TestMealTypeField` classes.
+Expected: All tests PASS, including the pre-existing `TestHotelPairGroup` / `TestRideHailingPairGroup` tests (unaffected by the new key) and the new `TestLocationCityField` class.
 
 - [ ] **Step 5: Run the full test suite to check for regressions**
 
@@ -904,21 +716,22 @@ Expected: All tests PASS (384 before this feature; CLAUDE.md's "195 tests" line 
 
 ```bash
 git add scripts/expense_data_writer.py tests/test_expense_data_writer.py
-git commit -m "feat(expense-data): wire locationCity + mealType into groups, bump schema to 1.1"
+git commit -m "feat(expense-data): add locationCity to groups, bump schema to 1.1"
 ```
 
 ---
 
-## Task 5: Documentation updates
+## Task 4: Documentation updates
 
 **Files:**
 - Modify: `scripts/core/__init__.py`
-- Modify: `CLAUDE.md`
 - Modify: `SKILL.md`
 
 **Interfaces:**
 - Consumes: nothing (docs-only task).
 - Produces: nothing consumed by later tasks — this is the final task.
+
+Note: `CLAUDE.md`'s "Don't re-add during future snapshot sync" line about `detect_meal_type` needs **no change** — mealType moved out of this repo entirely (see the scope-change note at the top), so the v5.3 removal decision stands as written.
 
 - [ ] **Step 1: Update `scripts/core/__init__.py` Modifications list**
 
@@ -935,33 +748,14 @@ New:
 ```
 - classify.py: removed detect_meal_type random assignment + COFFEE_KEYWORDS
   (gmail-invoice-downloader v5.3 — all meals classified as MEAL, no random
-  early/mid/late assignment). classify.py itself is NOT re-modified — see
-  location_city.py / meal_type.py below.
+  early/mid/late assignment)
 - location_city.py (new, 2026-07, NOT from upstream): locationCity computation
   for expense_data.json schema v1.1. Static pinyin/province tables +
   deterministic Chinese-city -> "Pinyin, Province" conversion. No default-
   city fallback (returns None when unresolvable).
-- meal_type.py (new, 2026-07, NOT from upstream): mealType computation for
-  expense_data.json schema v1.1. Reintroduces upstream's coffee-keyword
-  detection + random meal-slot assignment, but at the writer layer instead
-  of the classification layer — classify.py's v5.3 removal is unaffected.
 ```
 
-- [ ] **Step 2: Update `CLAUDE.md`'s snapshot-editing note**
-
-Read `CLAUDE.md` first, then find and replace this line (in the `scripts/core/` bullet point, § Editing norms):
-
-Old:
-```
-- `classify.py` / `matching.py` / `location.py` — snapshot. **`classify.py` has one local modification**: `detect_meal_type` + `COFFEE_KEYWORDS` removed (non-deterministic meal assignment is irrelevant here). Don't re-add during future snapshot sync.
-```
-
-New:
-```
-- `classify.py` / `matching.py` / `location.py` — snapshot. **`classify.py` has one local modification**: `detect_meal_type` + `COFFEE_KEYWORDS` removed (non-deterministic meal assignment doesn't belong in the classification layer). Don't re-add to `classify.py` during future snapshot sync — but note `scripts/core/meal_type.py` (2026-07, local-only, not upstream) intentionally reintroduces the same coffee-detection + random-assignment behavior one layer up, at `expense_data.json` write time. That's a deliberate product decision for the JSON consumer, not a reversal of the classify.py call.
-```
-
-- [ ] **Step 3: Update `SKILL.md`'s expense_data.json description**
+- [ ] **Step 2: Update `SKILL.md`'s expense_data.json description**
 
 Read `SKILL.md` around line 308, then find and replace:
 
@@ -972,26 +766,26 @@ Old:
 
 New:
 ```
-4. **`expense_data.json`**（schema v1.1，机读入口）：供 quick-reimbursement-helper 等下游消费者使用；包含已配对 groups（每条含 `locationCity` 如 `"Wuxi, Jiangsu"`、`mealType` 如 `"中餐"`/`"咖啡"`/null）、orphans、unparsed 与 summary 聚合
+4. **`expense_data.json`**（schema v1.1，机读入口）：供 quick-reimbursement-helper 等下游消费者使用；包含已配对 groups（每条含 `locationCity`，如 `"Wuxi, Jiangsu"`，城市不明时为 null）、orphans、unparsed 与 summary 聚合
 ```
 
-- [ ] **Step 4: Run the full test suite one more time**
+- [ ] **Step 3: Run the full test suite one more time**
 
 Run: `python3 -m pytest tests/ -q` (from the repo root of the checkout you are editing — do NOT cd to another checkout)
 Expected: All tests PASS (docs-only changes shouldn't affect test outcomes, but confirms nothing broke).
 
-- [ ] **Step 5: Commit**
+- [ ] **Step 4: Commit**
 
 ```bash
-git add scripts/core/__init__.py CLAUDE.md SKILL.md
-git commit -m "docs: document locationCity/meal_type.py additions and schema 1.1"
+git add scripts/core/__init__.py SKILL.md
+git commit -m "docs: document locationCity addition and schema 1.1"
 ```
 
 ---
 
 ## Self-Review Notes (for the plan author, already applied above)
 
-- **Spec coverage:** All 7 decision points from the design spec are implemented: null-on-unknown (Tasks 1-2), municipality format (Task 1), station resolution via prefix+alias not full table (Task 2), static-table approach (Tasks 1-3, no new deps), county-level city -> null (Task 1 test), coffee+random mealType (Task 3), full upstream coffee keyword list (Task 3). Separator `", "` and AR romanization (Guangxi/Xizang/Xinjiang/Nei Mongol/Ningxia) from the follow-up correction are baked into Task 1's tables and tests.
+- **Spec coverage:** All locationCity decision points from the design spec are implemented: null-on-unknown (Tasks 1-2), municipality format (Task 1), station resolution via prefix+alias not full table (Task 2), static-table approach (Tasks 1-2, no new deps), county-level city -> null (Task 1 test). Separator `", "` and AR romanization (Guangxi/Xizang/Xinjiang/Nei Mongol/Ningxia) are baked into Task 1's tables and tests. mealType is explicitly out of scope (decision #6 in the spec; handoff doc `docs/handoff/2026-07-14-meal-type-for-concur-skill.md`).
 - **Placeholder scan:** No TBD/TODO; every step has complete, runnable code.
-- **Type consistency:** `extract_location_city(ocr: Dict, category: str) -> Optional[str]` signature is identical wherever referenced (Task 2 definition, Task 4 call sites). `assign_meal_type(vendor_name: Optional[str]) -> str` likewise consistent between Task 3 and Task 4.
-- **Gap fill correction applied:** `CITY_PINYIN` in Task 1 includes the 5 duplicate-pinyin cities the design spec flagged (台州, 抚州, 伊春 already present as 黑龙江's 伊春 — note 江西's 宜春 is the distinct entry, 玉林 vs 榆林, 苏州 vs 宿州) — all 5 are present as separate dict entries with correct distinct Chinese keys, verified against `CITY_CODE_MAPPING`'s full key set via the `test_every_city_code_mapping_key_has_pinyin` completeness test.
+- **Type consistency:** `extract_location_city(ocr: Dict, category: str) -> Optional[str]` signature is identical wherever referenced (Task 2 definition, Task 3 call sites).
+- **Gap fill correction applied:** `CITY_PINYIN` in Task 1 includes the 5 duplicate-pinyin cities the design spec flagged (台州 vs 泰州, 抚州 vs 福州, 宜春 vs 伊春, 榆林 vs 玉林, 宿州 vs 苏州) — all present as separate dict entries with correct distinct Chinese keys, verified against `CITY_CODE_MAPPING`'s full key set (307/307) via the completeness tests.
