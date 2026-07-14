@@ -210,7 +210,7 @@ def resolve_station_city(station: Optional[str]) -> Optional[str]:
     one trailing 站 suffix ("汉口站" -> "汉口"). The alias/prefix tables
     hold canonical station names only.
     """
-    if not station:
+    if not station or not isinstance(station, str):
         return None
     station = station.strip()
     if station.endswith("站"):
@@ -237,9 +237,14 @@ def _llm_city_to_chinese(ocr: Dict) -> Optional[str]:
     RAW English string when the alias table misses. Catch that case with
     the CITY_PINYIN reverse index; ambiguous pinyin stays unresolved.
     """
+    city_raw = ocr.get("city")
+    if city_raw is not None and not isinstance(city_raw, str):
+        # Untrusted LLM output: non-string city would crash get_llm_city's regex.
+        return None
     city = get_llm_city(ocr)
     if not city:
         return None
+    city = city.strip()
     if city in CITY_CODE_MAPPING:
         return city
     # Still English/pinyin: normalize spaces and apostrophes ("Xi'an" -> xian)
@@ -255,6 +260,16 @@ def extract_location_city(ocr: Dict, category: str) -> Optional[str]:
     per-category priority chains but NEVER falls back to a default city —
     every chain that bottoms out returns None (see module docstring).
     """
+    # Never-raise boundary: the writer must not crash on untrusted OCR types,
+    # and the on-disk OCR cache makes any crash deterministic across re-runs
+    # (mirrors postprocess.py's try/except around extract_city).
+    try:
+        return _extract_location_city_impl(ocr, category)
+    except Exception:
+        return None
+
+
+def _extract_location_city_impl(ocr: Dict, category: str) -> Optional[str]:
     if category in ("RIDEHAILING_INVOICE", "RIDEHAILING_RECEIPT", "HOTEL_FOLIO"):
         # Ride-hailing: tax ID is the platform's registered address, not the
         # trip's city. Folio: the folio's own city field IS the hotel's
@@ -271,7 +286,7 @@ def extract_location_city(ocr: Dict, category: str) -> Optional[str]:
         return to_location_city(llm_city) if llm_city else None
 
     tax_id = ocr.get("vendorTaxId")
-    if tax_id:
+    if tax_id and isinstance(tax_id, str):
         city = extract_city_from_tax_id(tax_id)
         if city:
             result = to_location_city(city)

@@ -221,3 +221,29 @@ class TestExtractLocationCity:
     def test_all_chains_exhausted_returns_none_not_hangzhou(self):
         ocr = {}
         assert extract_location_city(ocr, "MEAL") is None
+
+
+class TestUntrustedOcrTypes:
+    """LLM OCR output is untrusted JSON: an all-digit vendorTaxId can arrive
+    as an unquoted JSON number, city/arrivalStation as non-strings. The
+    expense_data writer must get None back, never an exception — a raise
+    kills all Step 9 deliverables, and the on-disk OCR cache makes the
+    crash deterministic on every re-run."""
+
+    def test_int_vendor_tax_id_returns_none(self):
+        # All-digit tax id emitted as a JSON number, not a string.
+        assert extract_location_city({"vendorTaxId": 913202001234567890}, "MEAL") is None
+
+    def test_int_city_returns_none(self):
+        assert extract_location_city({"city": 320200}, "HOTEL_FOLIO") is None
+
+    def test_list_city_returns_none(self):
+        assert extract_location_city({"city": ["杭州"]}, "RIDEHAILING_RECEIPT") is None
+
+    def test_int_arrival_station_returns_none(self):
+        assert extract_location_city({"arrivalStation": 12306}, "TRAIN") is None
+
+    def test_whitespace_padded_chinese_city_resolves(self):
+        # M1: " 杭州 " previously failed the CITY_CODE_MAPPING membership
+        # check because it ran on the unstripped value.
+        assert extract_location_city({"city": " 杭州 "}, "HOTEL_FOLIO") == "Hangzhou, Zhejiang"
