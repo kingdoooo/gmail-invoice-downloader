@@ -20,6 +20,8 @@
 - `SCHEMA_VERSION` bumps `"1.0"` → `"1.1"` in `scripts/expense_data_writer.py`. `missing.json`'s separate `schema_version` stays `"1.0"` — do not touch any missing.json test assertion.
 - No new dependencies (no pypinyin). No OCR prompt changes.
 - Do NOT implement any mealType/coffee-keyword logic in this repo — that is the Concur Skill's job (see handoff doc above).
+- `locationCity` semantics = **actual place of consumption** (best-effort), NOT the seller's registered address. Consequence: hotel pairs prefer the folio's `city` over the invoice tax-id city (centralized-billing entities register elsewhere); the tax id is only a fallback.
+- **Mandatory pre-commit secret scan** (per `~/.codex/AGENTS.md` / house rules): every commit step below includes a `git diff --cached | grep -nEi ...` scan line. Run it after `git add` and BEFORE `git commit`. Expected output is empty (grep exits 1). If ANYTHING matches, STOP — show the matches to the user, do not auto-scrub, do not commit.
 
 ---
 
@@ -43,7 +45,7 @@
 - Test: `tests/test_location_city.py`
 
 **Interfaces:**
-- Consumes: `scripts.core.location.CITY_CODE_MAPPING` (dict, Chinese city name → 4-digit code string), already defined in `scripts/core/location.py`. (English→Chinese normalization is NOT needed here — Task 2's chain gets it via `core.location.get_llm_city`, which internally uses `ENGLISH_TO_CHINESE_CITY`.)
+- Consumes: `scripts.core.location.CITY_CODE_MAPPING` (dict, Chinese city name → 4-digit code string), already defined in `scripts/core/location.py`. (English→Chinese normalization is Task 2's concern: `get_llm_city`'s ~44-city alias table first, then a reverse index built from this task's `CITY_PINYIN`.)
 - Produces: `CITY_PINYIN: Dict[str, str]`, `PROVINCE_PINYIN: Dict[str, str]`, `MUNICIPALITY_PREFIXES: Tuple[str, ...]`, `to_location_city(chinese_city: Optional[str]) -> Optional[str]` — consumed by Task 2's `extract_location_city` (and transitively by Task 3's writer wiring).
 
 - [ ] **Step 1: Write the failing tests**
@@ -86,6 +88,67 @@ class TestTableCompleteness:
         prefixes = {code[:2] for code in CITY_CODE_MAPPING.values()} - municipality_prefixes
         missing = prefixes - set(PROVINCE_PINYIN.keys())
         assert missing == set(), f"PROVINCE_PINYIN missing prefixes: {missing}"
+
+
+class TestTableSpotChecks:
+    """Completeness tests can't catch a WRONG mapping (e.g. 嘉兴 -> "Nantong"
+    would pass every key-set/regex check). Spot-check concrete values:
+    every province's capital + one non-capital city, all municipalities,
+    and all 5 colliding-pinyin pairs. ~60 explicit assertions for a
+    307-entry hand-built table."""
+
+    SPOT = {
+        # 直辖市
+        "北京": "Beijing, Beijing", "上海": "Shanghai, Shanghai",
+        "天津": "Tianjin, Tianjin", "重庆": "Chongqing, Chongqing",
+        # 河北 / 山西 / 内蒙古
+        "石家庄": "Shijiazhuang, Hebei", "唐山": "Tangshan, Hebei",
+        "太原": "Taiyuan, Shanxi", "大同": "Datong, Shanxi",
+        "呼和浩特": "Hohhot, Nei Mongol", "包头": "Baotou, Nei Mongol",
+        # 东北
+        "沈阳": "Shenyang, Liaoning", "大连": "Dalian, Liaoning",
+        "长春": "Changchun, Jilin", "吉林": "Jilin, Jilin",
+        "哈尔滨": "Harbin, Heilongjiang", "大庆": "Daqing, Heilongjiang",
+        # 华东
+        "南京": "Nanjing, Jiangsu", "无锡": "Wuxi, Jiangsu",
+        "杭州": "Hangzhou, Zhejiang", "嘉兴": "Jiaxing, Zhejiang",
+        "合肥": "Hefei, Anhui", "芜湖": "Wuhu, Anhui",
+        "福州": "Fuzhou, Fujian", "厦门": "Xiamen, Fujian",
+        "南昌": "Nanchang, Jiangxi", "九江": "Jiujiang, Jiangxi",
+        "济南": "Jinan, Shandong", "青岛": "Qingdao, Shandong",
+        # 中南
+        "郑州": "Zhengzhou, Henan", "洛阳": "Luoyang, Henan",
+        "武汉": "Wuhan, Hubei", "宜昌": "Yichang, Hubei",
+        "长沙": "Changsha, Hunan", "岳阳": "Yueyang, Hunan",
+        "广州": "Guangzhou, Guangdong", "深圳": "Shenzhen, Guangdong",
+        "南宁": "Nanning, Guangxi", "桂林": "Guilin, Guangxi",
+        "海口": "Haikou, Hainan", "三亚": "Sanya, Hainan",
+        # 西南
+        "成都": "Chengdu, Sichuan", "绵阳": "Mianyang, Sichuan",
+        "贵阳": "Guiyang, Guizhou", "遵义": "Zunyi, Guizhou",
+        "昆明": "Kunming, Yunnan", "丽江": "Lijiang, Yunnan",
+        "拉萨": "Lhasa, Xizang", "林芝": "Nyingchi, Xizang",
+        # 西北
+        "西安": "Xian, Shaanxi", "宝鸡": "Baoji, Shaanxi",
+        "兰州": "Lanzhou, Gansu", "天水": "Tianshui, Gansu",
+        "西宁": "Xining, Qinghai", "海东": "Haidong, Qinghai",
+        "银川": "Yinchuan, Ningxia", "中卫": "Zhongwei, Ningxia",
+        "乌鲁木齐": "Urumqi, Xinjiang", "哈密": "Hami, Xinjiang",
+        # 5 组同拼音城市对（两侧都断言，锁死撞键正确性）
+        "泰州": "Taizhou, Jiangsu", "台州": "Taizhou, Zhejiang",
+        "抚州": "Fuzhou, Jiangxi",
+        "伊春": "Yichun, Heilongjiang", "宜春": "Yichun, Jiangxi",
+        "玉林": "Yulin, Guangxi", "榆林": "Yulin, Shaanxi",
+        "苏州": "Suzhou, Jiangsu", "宿州": "Suzhou, Anhui",
+    }
+
+    def test_spot_check_values(self):
+        wrong = {
+            city: (to_location_city(city), expected)
+            for city, expected in self.SPOT.items()
+            if to_location_city(city) != expected
+        }
+        assert wrong == {}, f"wrong mappings (got, expected): {wrong}"
 
 
 class TestToLocationCity:
@@ -305,6 +368,8 @@ Expected: All `TestTableCompleteness` and `TestToLocationCity` tests PASS. If `t
 
 ```bash
 git add scripts/core/location_city.py tests/test_location_city.py
+# Secret scan (mandatory, see Global Constraints) — expect NO output; if anything matches, STOP and report
+git diff --cached | grep -nEi 'AKIA|ASIA|aws_(access|secret)|ghp_|gho_|sk-[A-Za-z0-9]|xox[bp]-|Bearer |BEGIN (RSA|OPENSSH|EC) PRIVATE KEY|password\s*=|passwd|api[_-]?key\s*[:=]' || echo "secret scan clean"
 git commit -m "feat(core): add location_city static tables + to_location_city()"
 ```
 
@@ -318,7 +383,7 @@ git commit -m "feat(core): add location_city static tables + to_location_city()"
 
 **Interfaces:**
 - Consumes: `to_location_city()` from Task 1; `core.location.extract_city_from_tax_id`, `core.location.get_llm_city` (both already exist in `scripts/core/location.py`).
-- Produces: `STATION_TO_CITY: Dict[str, str]`, `extract_location_city(ocr: Dict[str, Any], category: str) -> Optional[str]` — used by Task 3 (`expense_data_writer.py`).
+- Produces: `STATION_TO_CITY: Dict[str, str]`, `PINYIN_TO_CITY: Dict[str, str]` (derived reverse index, collision-free subset), `resolve_station_city(station: Optional[str]) -> Optional[str]`, `extract_location_city(ocr: Dict[str, Any], category: str) -> Optional[str]` — the last is used by Task 3 (`expense_data_writer.py`).
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -341,11 +406,50 @@ class TestResolveStationCity:
     def test_prefix_match_wuxi_east(self):
         assert resolve_station_city("无锡东") == "无锡"
 
+    def test_ocr_variants_are_normalized(self):
+        # Real OCR output isn't canonical: trailing 站, ASCII/fullwidth
+        # whitespace, newlines. The 129/129 coverage claim only holds for
+        # canonical keys, so lookup must normalize first.
+        assert resolve_station_city("汉口站") == "武汉"
+        assert resolve_station_city(" 武昌站 ") == "武汉"
+        assert resolve_station_city("　上海虹桥　") == "上海"  # fullwidth spaces
+        assert resolve_station_city("无锡东\n") == "无锡"
+
     def test_unknown_station_returns_none(self):
         assert resolve_station_city("某某未知站") is None
 
     def test_none_input_returns_none(self):
         assert resolve_station_city(None) is None
+
+
+class TestEnglishCityReverseIndex:
+    def test_english_city_outside_alias_table_resolves(self):
+        # ENGLISH_TO_CHINESE_CITY only covers ~44 cities; JIAXING/Nantong
+        # are not in it. The CITY_PINYIN reverse index must catch these.
+        assert extract_location_city({"city": "JIAXING"}, "HOTEL_FOLIO") == "Jiaxing, Zhejiang"
+        assert extract_location_city({"city": "Nantong"}, "HOTEL_FOLIO") == "Nantong, Jiangsu"
+
+    def test_alias_table_city_still_resolves(self):
+        assert extract_location_city({"city": "WUXI"}, "HOTEL_FOLIO") == "Wuxi, Jiangsu"
+
+    def test_colliding_pinyin_without_province_context_returns_none(self):
+        # "Taizhou" is 泰州(Jiangsu) or 台州(Zhejiang) — guessing is worse
+        # than null. Taizhou/Yichun/Yulin are absent from the alias table,
+        # so they hit the reverse index, which excludes collisions.
+        assert extract_location_city({"city": "Taizhou"}, "HOTEL_FOLIO") is None
+
+    def test_alias_table_resolves_dominant_city_for_fuzhou_suzhou(self):
+        # Fuzhou/Suzhou also collide (福州/抚州, 苏州/宿州), but the
+        # pre-existing 44-city alias table maps them to the dominant city
+        # (福州, 苏州) and alias hits take precedence over the reverse
+        # index's refusal — deliberate: the table was curated for the
+        # overwhelmingly common cases.
+        assert extract_location_city({"city": "Fuzhou"}, "HOTEL_FOLIO") == "Fuzhou, Fujian"
+        assert extract_location_city({"city": "Fu Zhou"}, "HOTEL_FOLIO") == "Fuzhou, Fujian"
+        assert extract_location_city({"city": "Suzhou"}, "HOTEL_FOLIO") == "Suzhou, Jiangsu"
+
+    def test_unknown_english_city_returns_none(self):
+        assert extract_location_city({"city": "Kunshan"}, "HOTEL_FOLIO") is None
 
 
 class TestExtractLocationCity:
@@ -359,6 +463,12 @@ class TestExtractLocationCity:
         ocr = {"vendorTaxId": "913202MA1XXXXXXXXX"}
         assert extract_location_city(ocr, "RIDEHAILING_INVOICE") is None
 
+    def test_hotel_folio_ignores_tax_id(self):
+        # Folio has no meaningful vendorTaxId; even if OCR hallucinates one,
+        # the folio branch must only trust the folio's own city field.
+        ocr = {"vendorTaxId": "91120000000000000X"}
+        assert extract_location_city(ocr, "HOTEL_FOLIO") is None
+
     def test_train_uses_arrival_station(self):
         ocr = {"arrivalStation": "无锡东"}
         assert extract_location_city(ocr, "TRAIN") == "Wuxi, Jiangsu"
@@ -370,10 +480,6 @@ class TestExtractLocationCity:
     def test_meal_uses_vendor_tax_id_city(self):
         ocr = {"vendorTaxId": "913202MA1XXXXXXXXX"}  # 3202 -> 无锡
         assert extract_location_city(ocr, "MEAL") == "Wuxi, Jiangsu"
-
-    def test_hotel_folio_normalizes_english_llm_city(self):
-        ocr = {"city": "WUXI"}
-        assert extract_location_city(ocr, "HOTEL_FOLIO") == "Wuxi, Jiangsu"
 
     def test_all_chains_exhausted_returns_none_not_hangzhou(self):
         ocr = {}
@@ -415,9 +521,37 @@ STATION_TO_CITY: Dict[str, str] = {
     "河东机场": "银川",
 }
 
+# Reverse index: lowercase pinyin -> Chinese city, for English/pinyin LLM
+# city values outside get_llm_city's ~44-city alias table (e.g. "JIAXING",
+# "Nantong"). Built programmatically from CITY_PINYIN; pinyin spellings
+# shared by multiple cities (taizhou, fuzhou, yichun, yulin, suzhou) are
+# EXCLUDED — without province context, guessing is worse than null. Note
+# common big cities colliding here (e.g. Suzhou -> 苏州) still resolve via
+# the alias table upstream, so only genuinely ambiguous inputs return None.
+_pinyin_counts: Dict[str, int] = {}
+for _py in CITY_PINYIN.values():
+    _pinyin_counts[_py.lower()] = _pinyin_counts.get(_py.lower(), 0) + 1
+PINYIN_TO_CITY: Dict[str, str] = {
+    py.lower(): city
+    for city, py in CITY_PINYIN.items()
+    if _pinyin_counts[py.lower()] == 1
+}
+del _pinyin_counts, _py
+
 
 def resolve_station_city(station: Optional[str]) -> Optional[str]:
-    """Resolve a train station name to its city, or None if unresolvable."""
+    """Resolve a train station name to its city, or None if unresolvable.
+
+    Normalizes real-world OCR variants before lookup: leading/trailing
+    whitespace (ASCII + fullwidth + newlines — str.strip() covers all) and
+    one trailing 站 suffix ("汉口站" -> "汉口"). The alias/prefix tables
+    hold canonical station names only.
+    """
+    if not station:
+        return None
+    station = station.strip()
+    if station.endswith("站"):
+        station = station[:-1].strip()
     if not station:
         return None
 
@@ -433,19 +567,35 @@ def resolve_station_city(station: Optional[str]) -> Optional[str]:
 
 
 def _llm_city_to_chinese(ocr: Dict) -> Optional[str]:
-    """LLM-extracted city, normalized to Chinese if it came back in English."""
-    return get_llm_city(ocr)
+    """LLM-extracted city, normalized to Chinese.
+
+    get_llm_city handles the ~44-city English alias table (incl. legacy
+    names like Peking/Canton) and 市-suffix stripping, but returns the
+    RAW English string when the alias table misses. Catch that case with
+    the CITY_PINYIN reverse index; ambiguous pinyin stays unresolved.
+    """
+    city = get_llm_city(ocr)
+    if not city:
+        return None
+    if city in CITY_CODE_MAPPING:
+        return city
+    # Still English/pinyin: normalize spaces and apostrophes ("Xi'an" -> xian)
+    key = city.strip().replace(" ", "").replace("'", "").lower()
+    return PINYIN_TO_CITY.get(key)
 
 
 def extract_location_city(ocr: Dict, category: str) -> Optional[str]:
     """Compute locationCity for a group from its OCR dict + category.
 
-    Mirrors core.location.extract_city's per-category priority chains but
-    NEVER falls back to a default city — every chain that bottoms out
-    returns None (see module docstring).
+    locationCity means the ACTUAL place of consumption (best-effort), not
+    the seller's registered address. Mirrors core.location.extract_city's
+    per-category priority chains but NEVER falls back to a default city —
+    every chain that bottoms out returns None (see module docstring).
     """
-    if category in ("RIDEHAILING_INVOICE", "RIDEHAILING_RECEIPT"):
-        # Tax ID is the platform's registered address, not the trip's city.
+    if category in ("RIDEHAILING_INVOICE", "RIDEHAILING_RECEIPT", "HOTEL_FOLIO"):
+        # Ride-hailing: tax ID is the platform's registered address, not the
+        # trip's city. Folio: the folio's own city field IS the hotel's
+        # location; folios carry no meaningful vendorTaxId.
         llm_city = _llm_city_to_chinese(ocr)
         return to_location_city(llm_city) if llm_city else None
 
@@ -483,6 +633,8 @@ Expected: All tests PASS, including the new `TestResolveStationCity` and `TestEx
 
 ```bash
 git add scripts/core/location_city.py tests/test_location_city.py
+# Secret scan (mandatory, see Global Constraints) — expect NO output; if anything matches, STOP and report
+git diff --cached | grep -nEi 'AKIA|ASIA|aws_(access|secret)|ghp_|gho_|sk-[A-Za-z0-9]|xox[bp]-|Bearer |BEGIN (RSA|OPENSSH|EC) PRIVATE KEY|password\s*=|passwd|api[_-]?key\s*[:=]' || echo "secret scan clean"
 git commit -m "feat(core): add station resolution + extract_location_city() chain"
 ```
 
@@ -493,6 +645,7 @@ git commit -m "feat(core): add station resolution + extract_location_city() chai
 
 **Files:**
 - Modify: `scripts/expense_data_writer.py`
+- Modify: `scripts/download-invoices.py` (two stale `schema v1.0` comments only)
 - Modify: `tests/test_expense_data_writer.py`
 
 **Interfaces:**
@@ -518,20 +671,23 @@ Then append new test classes to `tests/test_expense_data_writer.py`:
 
 ```python
 class TestLocationCityField:
-    def test_hotel_pair_prefers_invoice_tax_id_over_folio_llm_city(self, tmp_path):
+    def test_hotel_pair_prefers_folio_city_over_invoice_tax_id(self, tmp_path):
+        # locationCity = actual place of consumption. The folio's city is
+        # where the hotel IS; the invoice tax id is where the billing
+        # entity is REGISTERED (centralized billing can differ). Folio wins.
         inv = _agg_record("HOTEL_INVOICE", {
             "transactionAmount": 1280.00,
             "transactionDate": "2026-03-19",
             "remark": "HT-B",
-            "vendorName": "无锡万怡",
-            "vendorTaxId": "913202MA1XXXXXXXXX",  # 3202 -> Wuxi
+            "vendorName": "万怡集团开票主体",
+            "vendorTaxId": "91110000000000000X",  # 1101 -> Beijing (centralized billing HQ)
         }, path=str(tmp_path / "pdfs" / "inv.pdf"))
         fol = _agg_record("HOTEL_FOLIO", {
             "balance": 1280.00,
             "checkOutDate": "2026-03-19",
             "confirmationNo": "HT-B",
             "hotelName": "无锡万怡",
-            "city": "SHANGHAI",  # deliberately wrong, to prove invoice side wins
+            "city": "WUXI",  # where the stay actually happened
         }, path=str(tmp_path / "pdfs" / "fol.pdf"))
 
         matching = do_all_matching([inv, fol])
@@ -547,19 +703,19 @@ class TestLocationCityField:
         hotel_groups = [g for g in payload["groups"] if g["category"] == "HOTEL"]
         assert hotel_groups[0]["locationCity"] == "Wuxi, Jiangsu"
 
-    def test_hotel_pair_falls_back_to_folio_llm_city_when_invoice_has_no_tax_id(self, tmp_path):
+    def test_hotel_pair_falls_back_to_invoice_tax_id_when_folio_has_no_city(self, tmp_path):
         inv = _agg_record("HOTEL_INVOICE", {
             "transactionAmount": 1280.00,
             "transactionDate": "2026-03-19",
             "remark": "HT-C",
             "vendorName": "无锡万怡",
+            "vendorTaxId": "913202MA1XXXXXXXXX",  # 3202 -> Wuxi
         }, path=str(tmp_path / "pdfs" / "inv.pdf"))
         fol = _agg_record("HOTEL_FOLIO", {
             "balance": 1280.00,
             "checkOutDate": "2026-03-19",
             "confirmationNo": "HT-C",
             "hotelName": "无锡万怡",
-            "city": "WUXI",
         }, path=str(tmp_path / "pdfs" / "fol.pdf"))
 
         matching = do_all_matching([inv, fol])
@@ -627,12 +783,15 @@ class TestLocationCityField:
             "transactionDate": "2026-03-19",
             "vendorTaxId": "913202MA1XXXXXXXXX",
         }, path=str(tmp_path / "pdfs" / "orphan.pdf"))
+        # UNPARSED record (ocr=None) flows into matching_result["unparsed"]
+        unparsed = _agg_record("UNPARSED", None,
+                               path=str(tmp_path / "pdfs" / "broken.pdf"))
 
-        matching = do_all_matching([orphan_inv])
-        agg = build_aggregation(matching, [orphan_inv])
+        matching = do_all_matching([orphan_inv, unparsed])
+        agg = build_aggregation(matching, [orphan_inv, unparsed])
         out = tmp_path / "expense_data.json"
         write_expense_data_json(
-            str(out), matching_result=matching, valid_records=[orphan_inv],
+            str(out), matching_result=matching, valid_records=[orphan_inv, unparsed],
             aggregation=agg, data_source="gmail",
             date_range=("2026/01/01", "2026/04/01"),
             generator_tag="gmail-invoice-downloader@test", batch_dir=str(tmp_path),
@@ -640,6 +799,8 @@ class TestLocationCityField:
         payload = json.loads(out.read_text())
         assert len(payload["orphans"]) == 1
         assert "locationCity" not in payload["orphans"][0]
+        assert len(payload["unparsed"]) == 1
+        assert "locationCity" not in payload["unparsed"][0]
 ```
 
 - [ ] **Step 2: Run tests to verify they fail**
@@ -664,10 +825,20 @@ to:
 SCHEMA_VERSION = "1.1"
 ```
 
-In `_hotel_groups`, after the existing `remark_flags = ...` line and before the `groups.append({...})` call, add:
+**Schema-string consistency sweep** — the constant is not the only place that says "1.0"; leaving these stale makes the writer's own docstring contradict its constant. Update all of the following (verified locations; use Read first, exact wording may shift a line or two):
+
+- `scripts/expense_data_writer.py:1` — module docstring first line `"""Schema v1.0 expense_data.json writer.` → `"""Schema v1.1 expense_data.json writer.`
+- `scripts/expense_data_writer.py:9` — `* schema_version "1.0" is a stable promise. Breaking changes bump major.` → `* schema_version "1.1" (v1.0 + groups[].locationCity). Additive changes bump minor; breaking changes bump major.`
+- `scripts/expense_data_writer.py:354` — `"""Write a schema v1.0 expense_data.json to ``path``.` → `"""Write a schema v1.1 expense_data.json to ``path``.`
+- `scripts/download-invoices.py:1461` and `:2475` — both `# --- Step 9.-1: expense_data.json (machine-readable, schema v1.0) ---` comments → `schema v1.1`
+- `tests/test_expense_data_writer.py:1` — file docstring `— schema v1.0 JSON writer.` → `— schema v1.1 JSON writer.`
+
+Historical mentions in `docs/plans/` / `docs/brainstorms/` are lineage — do NOT touch them.
+
+In `_hotel_groups`, after the existing `remark_flags = ...` line and before the `groups.append({...})` call, add (folio first: locationCity means the actual stay location, and the folio's city is where the hotel is; the invoice tax id is the billing entity's registered address — fallback only):
 
 ```python
-        location_city = extract_location_city(inv_ocr, "HOTEL_INVOICE") or extract_location_city(fol_ocr, "HOTEL_FOLIO")
+        location_city = extract_location_city(fol_ocr, "HOTEL_FOLIO") or extract_location_city(inv_ocr, "HOTEL_INVOICE")
 ```
 
 Then add the key to the appended dict (inside the existing `groups.append({...})` call, alongside the other top-level keys such as `"category"`, `"date"`):
@@ -715,7 +886,9 @@ Expected: All tests PASS (384 before this feature; CLAUDE.md's "195 tests" line 
 - [ ] **Step 6: Commit**
 
 ```bash
-git add scripts/expense_data_writer.py tests/test_expense_data_writer.py
+git add scripts/expense_data_writer.py scripts/download-invoices.py tests/test_expense_data_writer.py
+# Secret scan (mandatory, see Global Constraints) — expect NO output; if anything matches, STOP and report
+git diff --cached | grep -nEi 'AKIA|ASIA|aws_(access|secret)|ghp_|gho_|sk-[A-Za-z0-9]|xox[bp]-|Bearer |BEGIN (RSA|OPENSSH|EC) PRIVATE KEY|password\s*=|passwd|api[_-]?key\s*[:=]' || echo "secret scan clean"
 git commit -m "feat(expense-data): add locationCity to groups, bump schema to 1.1"
 ```
 
@@ -778,6 +951,8 @@ Expected: All tests PASS (docs-only changes shouldn't affect test outcomes, but 
 
 ```bash
 git add scripts/core/__init__.py SKILL.md
+# Secret scan (mandatory, see Global Constraints) — expect NO output; if anything matches, STOP and report
+git diff --cached | grep -nEi 'AKIA|ASIA|aws_(access|secret)|ghp_|gho_|sk-[A-Za-z0-9]|xox[bp]-|Bearer |BEGIN (RSA|OPENSSH|EC) PRIVATE KEY|password\s*=|passwd|api[_-]?key\s*[:=]' || echo "secret scan clean"
 git commit -m "docs: document locationCity addition and schema 1.1"
 ```
 
@@ -785,7 +960,8 @@ git commit -m "docs: document locationCity addition and schema 1.1"
 
 ## Self-Review Notes (for the plan author, already applied above)
 
-- **Spec coverage:** All locationCity decision points from the design spec are implemented: null-on-unknown (Tasks 1-2), municipality format (Task 1), station resolution via prefix+alias not full table (Task 2), static-table approach (Tasks 1-2, no new deps), county-level city -> null (Task 1 test). Separator `", "` and AR romanization (Guangxi/Xizang/Xinjiang/Nei Mongol/Ningxia) are baked into Task 1's tables and tests. mealType is explicitly out of scope (decision #6 in the spec; handoff doc `docs/handoff/2026-07-14-meal-type-for-concur-skill.md`).
+- **Spec coverage:** All locationCity decision points from the design spec are implemented: null-on-unknown (Tasks 1-2), municipality format (Task 1), station resolution via prefix+alias not full table (Task 2), static-table approach (Tasks 1-2, no new deps), county-level city -> null (Task 1 test), actual-consumption-place semantics with folio-first hotel priority (spec decision #7, Task 3), English reverse index with collision refusal (spec decision #8, Task 2). Separator `", "` and AR romanization (Guangxi/Xizang/Xinjiang/Nei Mongol/Ningxia) are baked into Task 1's tables and tests. mealType is explicitly out of scope (decision #6 in the spec; handoff doc `docs/handoff/2026-07-14-meal-type-for-concur-skill.md`).
 - **Placeholder scan:** No TBD/TODO; every step has complete, runnable code.
 - **Type consistency:** `extract_location_city(ocr: Dict, category: str) -> Optional[str]` signature is identical wherever referenced (Task 2 definition, Task 3 call sites).
 - **Gap fill correction applied:** `CITY_PINYIN` in Task 1 includes the 5 duplicate-pinyin cities the design spec flagged (台州 vs 泰州, 抚州 vs 福州, 宜春 vs 伊春, 榆林 vs 玉林, 宿州 vs 苏州) — all present as separate dict entries with correct distinct Chinese keys, verified against `CITY_CODE_MAPPING`'s full key set (307/307) via the completeness tests.
+- **2026-07-14 adversarial review (Codex) fixes folded in:** English reverse index (finding #1, JIAXING/Nantong now resolve; colliding pinyin refuses), folio-first hotel semantics (finding #2), secret-scan step in every commit block (finding #3), schema-string consistency sweep incl. writer docstrings + download-invoices comments + test docstring (finding #4), station-name normalization strip+去站 with variant tests (finding #5), real unparsed fixture in the orphans/unparsed exclusion test (finding #7), ~67 spot-check value assertions incl. all 5 collision pairs (finding #9). Findings #6 and #8 became moot when mealType was descoped. All new logic re-verified by simulation against the real `core.location` functions before being written into this plan.
