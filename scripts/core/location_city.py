@@ -14,7 +14,7 @@ for the rationale.
 
 from typing import Dict, Optional
 
-from .location import CITY_CODE_MAPPING
+from .location import CITY_CODE_MAPPING, extract_city_from_tax_id, get_llm_city
 
 # =============================================================================
 # City -> Pinyin
@@ -163,3 +163,125 @@ def to_location_city(chinese_city: Optional[str]) -> Optional[str]:
         return None
 
     return f"{city_pinyin}, {province_pinyin}"
+
+
+# =============================================================================
+# Train station name -> city (for TRAIN category's arrivalStation field)
+# =============================================================================
+# Most station names are the city name plus a directional/qualifier suffix
+# (e.g. "上海虹桥", "无锡东") — resolved via longest-prefix match against
+# CITY_CODE_MAPPING's keys. A small number of stations don't start with
+# their city's name at all; those go in this alias table. (Cross-checked
+# against reimbursement-helper's full station->location-ID table — every
+# other station in that table resolves via prefix match, so this list is
+# exhaustive relative to that source, not a hand-picked subset.)
+
+STATION_TO_CITY: Dict[str, str] = {
+    "汉口": "武汉",
+    "武昌": "武汉",
+    "临平南": "杭州",
+    "中川机场东": "兰州",
+    "河东机场": "银川",
+}
+
+# Reverse index: lowercase pinyin -> Chinese city, for English/pinyin LLM
+# city values outside get_llm_city's ~44-city alias table (e.g. "JIAXING",
+# "Nantong"). Built programmatically from CITY_PINYIN; pinyin spellings
+# shared by multiple cities (taizhou, fuzhou, yichun, yulin, suzhou) are
+# EXCLUDED — without province context, guessing is worse than null. Note
+# common big cities colliding here (e.g. Suzhou -> 苏州) still resolve via
+# the alias table upstream, so only genuinely ambiguous inputs return None.
+_pinyin_counts: Dict[str, int] = {}
+for _py in CITY_PINYIN.values():
+    _pinyin_counts[_py.lower()] = _pinyin_counts.get(_py.lower(), 0) + 1
+PINYIN_TO_CITY: Dict[str, str] = {
+    py.lower(): city
+    for city, py in CITY_PINYIN.items()
+    if _pinyin_counts[py.lower()] == 1
+}
+del _pinyin_counts, _py
+
+
+def resolve_station_city(station: Optional[str]) -> Optional[str]:
+    """Resolve a train station name to its city, or None if unresolvable.
+
+    Normalizes real-world OCR variants before lookup: leading/trailing
+    whitespace (ASCII + fullwidth + newlines — str.strip() covers all) and
+    one trailing 站 suffix ("汉口站" -> "汉口"). The alias/prefix tables
+    hold canonical station names only.
+    """
+    if not station:
+        return None
+    station = station.strip()
+    if station.endswith("站"):
+        station = station[:-1].strip()
+    if not station:
+        return None
+
+    if station in STATION_TO_CITY:
+        return STATION_TO_CITY[station]
+
+    # Longest-prefix match against known city names (so "上海虹桥" and
+    # "上海南" both resolve to "上海" rather than a shorter false match).
+    candidates = [c for c in CITY_CODE_MAPPING if station.startswith(c)]
+    if not candidates:
+        return None
+    return max(candidates, key=len)
+
+
+def _llm_city_to_chinese(ocr: Dict) -> Optional[str]:
+    """LLM-extracted city, normalized to Chinese.
+
+    get_llm_city handles the ~44-city English alias table (incl. legacy
+    names like Peking/Canton) and 市-suffix stripping, but returns the
+    RAW English string when the alias table misses. Catch that case with
+    the CITY_PINYIN reverse index; ambiguous pinyin stays unresolved.
+    """
+    city = get_llm_city(ocr)
+    if not city:
+        return None
+    if city in CITY_CODE_MAPPING:
+        return city
+    # Still English/pinyin: normalize spaces and apostrophes ("Xi'an" -> xian)
+    key = city.strip().replace(" ", "").replace("'", "").lower()
+    return PINYIN_TO_CITY.get(key)
+
+
+def extract_location_city(ocr: Dict, category: str) -> Optional[str]:
+    """Compute locationCity for a group from its OCR dict + category.
+
+    locationCity means the ACTUAL place of consumption (best-effort), not
+    the seller's registered address. Mirrors core.location.extract_city's
+    per-category priority chains but NEVER falls back to a default city —
+    every chain that bottoms out returns None (see module docstring).
+    """
+    if category in ("RIDEHAILING_INVOICE", "RIDEHAILING_RECEIPT", "HOTEL_FOLIO"):
+        # Ride-hailing: tax ID is the platform's registered address, not the
+        # trip's city. Folio: the folio's own city field IS the hotel's
+        # location; folios carry no meaningful vendorTaxId.
+        llm_city = _llm_city_to_chinese(ocr)
+        return to_location_city(llm_city) if llm_city else None
+
+    if category == "TRAIN":
+        arrival_station = ocr.get("arrivalStation")
+        city = resolve_station_city(arrival_station)
+        if city:
+            return to_location_city(city)
+        llm_city = _llm_city_to_chinese(ocr)
+        return to_location_city(llm_city) if llm_city else None
+
+    tax_id = ocr.get("vendorTaxId")
+    if tax_id:
+        city = extract_city_from_tax_id(tax_id)
+        if city:
+            result = to_location_city(city)
+            if result:
+                return result
+
+    llm_city = _llm_city_to_chinese(ocr)
+    if llm_city:
+        result = to_location_city(llm_city)
+        if result:
+            return result
+
+    return None

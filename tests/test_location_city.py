@@ -125,3 +125,99 @@ class TestToLocationCity:
     def test_none_and_empty_input_return_none(self):
         assert to_location_city(None) is None
         assert to_location_city("") is None
+
+
+from core.location_city import extract_location_city, resolve_station_city
+
+
+class TestResolveStationCity:
+    def test_alias_hankou_to_wuhan(self):
+        assert resolve_station_city("汉口") == "武汉"
+
+    def test_alias_wuchang_to_wuhan(self):
+        assert resolve_station_city("武昌") == "武汉"
+
+    def test_prefix_match_shanghai_hongqiao(self):
+        assert resolve_station_city("上海虹桥") == "上海"
+
+    def test_prefix_match_wuxi_east(self):
+        assert resolve_station_city("无锡东") == "无锡"
+
+    def test_ocr_variants_are_normalized(self):
+        # Real OCR output isn't canonical: trailing 站, ASCII/fullwidth
+        # whitespace, newlines. The 129/129 coverage claim only holds for
+        # canonical keys, so lookup must normalize first.
+        assert resolve_station_city("汉口站") == "武汉"
+        assert resolve_station_city(" 武昌站 ") == "武汉"
+        assert resolve_station_city("　上海虹桥　") == "上海"  # fullwidth spaces
+        assert resolve_station_city("无锡东\n") == "无锡"
+
+    def test_unknown_station_returns_none(self):
+        assert resolve_station_city("某某未知站") is None
+
+    def test_none_input_returns_none(self):
+        assert resolve_station_city(None) is None
+
+
+class TestEnglishCityReverseIndex:
+    def test_english_city_outside_alias_table_resolves(self):
+        # ENGLISH_TO_CHINESE_CITY only covers ~44 cities; JIAXING/Nantong
+        # are not in it. The CITY_PINYIN reverse index must catch these.
+        assert extract_location_city({"city": "JIAXING"}, "HOTEL_FOLIO") == "Jiaxing, Zhejiang"
+        assert extract_location_city({"city": "Nantong"}, "HOTEL_FOLIO") == "Nantong, Jiangsu"
+
+    def test_alias_table_city_still_resolves(self):
+        assert extract_location_city({"city": "WUXI"}, "HOTEL_FOLIO") == "Wuxi, Jiangsu"
+
+    def test_colliding_pinyin_without_province_context_returns_none(self):
+        # "Taizhou" is 泰州(Jiangsu) or 台州(Zhejiang) — guessing is worse
+        # than null. Taizhou/Yichun/Yulin are absent from the alias table,
+        # so they hit the reverse index, which excludes collisions.
+        assert extract_location_city({"city": "Taizhou"}, "HOTEL_FOLIO") is None
+
+    def test_alias_table_resolves_dominant_city_for_fuzhou_suzhou(self):
+        # Fuzhou/Suzhou also collide (福州/抚州, 苏州/宿州), but the
+        # pre-existing 44-city alias table maps them to the dominant city
+        # (福州, 苏州) and alias hits take precedence over the reverse
+        # index's refusal — deliberate: the table was curated for the
+        # overwhelmingly common cases.
+        assert extract_location_city({"city": "Fuzhou"}, "HOTEL_FOLIO") == "Fuzhou, Fujian"
+        assert extract_location_city({"city": "Fu Zhou"}, "HOTEL_FOLIO") == "Fuzhou, Fujian"
+        assert extract_location_city({"city": "Suzhou"}, "HOTEL_FOLIO") == "Suzhou, Jiangsu"
+
+    def test_unknown_english_city_returns_none(self):
+        assert extract_location_city({"city": "Kunshan"}, "HOTEL_FOLIO") is None
+
+
+class TestExtractLocationCity:
+    def test_ridehailing_uses_llm_city_only(self):
+        # vendorTaxId city (Tianjin, platform HQ) must NOT be used —
+        # ride-hailing city must come from the trip's own "city" field.
+        ocr = {"city": "南京", "vendorTaxId": "91120000000000000X"}
+        assert extract_location_city(ocr, "RIDEHAILING_RECEIPT") == "Nanjing, Jiangsu"
+
+    def test_ridehailing_no_city_returns_none(self):
+        ocr = {"vendorTaxId": "913202MA1XXXXXXXXX"}
+        assert extract_location_city(ocr, "RIDEHAILING_INVOICE") is None
+
+    def test_hotel_folio_ignores_tax_id(self):
+        # Folio has no meaningful vendorTaxId; even if OCR hallucinates one,
+        # the folio branch must only trust the folio's own city field.
+        ocr = {"vendorTaxId": "91120000000000000X"}
+        assert extract_location_city(ocr, "HOTEL_FOLIO") is None
+
+    def test_train_uses_arrival_station(self):
+        ocr = {"arrivalStation": "无锡东"}
+        assert extract_location_city(ocr, "TRAIN") == "Wuxi, Jiangsu"
+
+    def test_train_station_unresolvable_falls_back_to_llm_city(self):
+        ocr = {"arrivalStation": "某某未知站", "city": "杭州"}
+        assert extract_location_city(ocr, "TRAIN") == "Hangzhou, Zhejiang"
+
+    def test_meal_uses_vendor_tax_id_city(self):
+        ocr = {"vendorTaxId": "913202MA1XXXXXXXXX"}  # 3202 -> 无锡
+        assert extract_location_city(ocr, "MEAL") == "Wuxi, Jiangsu"
+
+    def test_all_chains_exhausted_returns_none_not_hangzhou(self):
+        ocr = {}
+        assert extract_location_city(ocr, "MEAL") is None
