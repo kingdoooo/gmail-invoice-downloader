@@ -20,9 +20,9 @@ from .location import CITY_CODE_MAPPING, extract_city_from_tax_id, get_llm_city
 # City -> Pinyin
 # =============================================================================
 # Reverse of reimbursement-helper's englishToChinese table (pinyin -> Chinese),
-# with duplicate-pinyin gaps filled in (that table can only hold one Chinese
-# city per pinyin spelling; entries below marked "gap fill" were missing from
-# the source table because a different city already claimed that pinyin key).
+# with duplicate-pinyin gaps filled in from CITY_CODE_MAPPING (that table can
+# only hold one Chinese city per pinyin spelling, so cities whose pinyin was
+# already claimed by another city were missing from the source table).
 
 CITY_PINYIN: Dict[str, str] = {
     "北京": "Beijing", "上海": "Shanghai", "天津": "Tianjin", "重庆": "Chongqing",

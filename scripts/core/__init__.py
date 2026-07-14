@@ -10,6 +10,10 @@ Modifications from source:
 - classify.py: removed detect_meal_type random assignment + COFFEE_KEYWORDS
   (gmail-invoice-downloader v5.3 — all meals classified as MEAL, no random
   early/mid/late assignment)
+- location_city.py (new, 2026-07, NOT from upstream): locationCity computation
+  for expense_data.json schema v1.1. Static pinyin/province tables +
+  deterministic Chinese-city -> "Pinyin, Province" conversion. No default-
+  city fallback (returns None when unresolvable).
 - matching.py: unchanged
 - location.py: unchanged
 - validation.py: new (validate_ocr_plausibility anti-hallucination)

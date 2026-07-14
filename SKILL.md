@@ -305,7 +305,7 @@ LLM 失败（auth / rate limit / parse error 耗尽重试）→ 文件重命名�
 1. **`下载报告.md`**：摘要 + P1/P2/P3 配对表 + 网约车配对 + 餐饮聚合 + 未匹配项 + 补搜建议
 2. **`发票汇总.csv`**（UTF-8 BOM，Excel 直开）：列 = 序号 / 开票日期 / 类别 / 金额 / 销售方 / 备注 / 文件名 / 数据可信度
 3. **`missing.json`**（schema v1.0，Agent 读）：含 `status`、`recommended_next_action`、`convergence_hash`、`items[]`
-4. **`expense_data.json`**（schema v1.0，机读入口）：供 quick-reimbursement-helper 等下游消费者使用；包含已配对 groups、orphans、unparsed 与 summary 聚合
+4. **`expense_data.json`**（schema v1.1，机读入口）：供 quick-reimbursement-helper 等下游消费者使用；包含已配对 groups（每条含 `locationCity`，如 `"Wuxi, Jiangsu"`，城市不明时为 null）、orphans、unparsed 与 summary 聚合
 
 ### Step 10 — 打包 zip
 
