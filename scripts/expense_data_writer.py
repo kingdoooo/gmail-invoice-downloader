@@ -1,4 +1,4 @@
-"""Schema v1.0 expense_data.json writer.
+"""Schema v1.1 expense_data.json writer.
 
 Produces the machine-readable artifact that downstream consumers
 (quick-reimbursement-helper Stage C, outlook-invoice-downloader parity)
@@ -6,7 +6,7 @@ read to reach matched / orphan / unparsed records without reverse-parsing
 the human CSV.
 
 Contract:
-  * schema_version "1.0" is a stable promise. Breaking changes bump major.
+  * schema_version "1.1" (v1.0 + groups[].locationCity). Additive changes bump minor; breaking changes bump major.
   * Concur-agnostic: this module MUST NOT reference expense_type_id,
     LODNG / 01217, VAT split, usage_month, or any Concur concept.
   * Decimal values are emitted as strings ("643.63") to avoid JSON float
@@ -23,7 +23,9 @@ import tempfile
 from decimal import Decimal, InvalidOperation
 from typing import Any, Dict, List, Optional, Tuple
 
-SCHEMA_VERSION = "1.0"
+from core.location_city import extract_location_city
+
+SCHEMA_VERSION = "1.1"
 
 
 def _decimal_to_str(val: Optional[Decimal]) -> Optional[str]:
@@ -109,11 +111,16 @@ def _hotel_groups(
         # confidence. Union with order-preserving dedup so downstream
         # consumers see every signal once.
         remark_flags = list(dict.fromkeys(_remark_flags(inv_ocr) + _remark_flags(fol_ocr)))
+        # Folio first: locationCity means the actual stay location, and the
+        # folio's city is where the hotel is; the invoice tax id is the
+        # billing entity's registered address — fallback only.
+        location_city = extract_location_city(fol_ocr, "HOTEL_FOLIO") or extract_location_city(inv_ocr, "HOTEL_INVOICE")
 
         groups.append({
             "id":           f"h{i+1}",
             "category":     "HOTEL",
             "date":         fol_ocr.get("checkOutDate") or fol_ocr.get("departureDate"),
+            "locationCity": location_city,
             "amount":       _decimal_to_str(amount_dec),
             "currency":     inv_ocr.get("currency") or "CNY",
             "vendor":       inv_ocr.get("vendorName") or inv_rec.get("merchant") or "—",
@@ -160,11 +167,15 @@ def _ridehailing_groups(
         # confidence. Union with order-preserving dedup so downstream
         # consumers see every signal once.
         remark_flags = list(dict.fromkeys(_remark_flags(inv_ocr) + _remark_flags(rec_ocr)))
+        # Receipt first: the trip receipt records where the ride happened;
+        # the invoice tax id is the platform HQ's registration — fallback only.
+        location_city = extract_location_city(rec_ocr, "RIDEHAILING_RECEIPT") or extract_location_city(inv_ocr, "RIDEHAILING_INVOICE")
 
         groups.append({
             "id":           f"r{i+1}",
             "category":     "RIDEHAILING",
             "date":         inv_ocr.get("transactionDate") or inv_rec.get("date"),
+            "locationCity": location_city,
             "amount":       _decimal_to_str(amount_dec),
             "currency":     inv_ocr.get("currency") or "CNY",
             "vendor":       inv_ocr.get("vendorName") or inv_rec.get("merchant") or "—",
@@ -240,6 +251,8 @@ def _single_doc_groups(
             if category == "UNKNOWN" or ocr == {}:
                 confidence = "low"
 
+            location_city = extract_location_city(ocr, category)
+
             groups.append({
                 "id":           f"s{counter}",
                 "category":     category,
@@ -249,6 +262,7 @@ def _single_doc_groups(
                     or ocr.get("departureDate")
                     or rec.get("date")
                 ),
+                "locationCity": location_city,
                 "amount":       _decimal_to_str(amount_dec),
                 "currency":     ocr.get("currency") or "CNY",
                 "vendor":       ocr.get("vendorName") or ocr.get("hotelName") or rec.get("merchant") or "—",
@@ -351,7 +365,7 @@ def write_expense_data_json(
     batch_dir: str,
     generated_at: Optional[str] = None,
 ) -> None:
-    """Write a schema v1.0 expense_data.json to ``path``.
+    """Write a schema v1.1 expense_data.json to ``path``.
 
     All arguments are keyword-only to preserve call-site readability at
     the two wiring points in download-invoices.py. Atomic write via

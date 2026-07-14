@@ -1458,7 +1458,7 @@ def _run_postprocess_only(
     reimbursable_records = [d for d in valid_records if d.get("category") != "IGNORED"]
     aggregation = build_aggregation(matching_result, reimbursable_records)
 
-    # --- Step 9.-1: expense_data.json (machine-readable, schema v1.0) ---
+    # --- Step 9.-1: expense_data.json (machine-readable, schema v1.1) ---
     expense_data_path = os.path.join(output_dir, "expense_data.json")
     write_expense_data_json(
         expense_data_path,
@@ -2472,7 +2472,7 @@ def _drive_oneshot(args) -> None:
     reimbursable_records = [d for d in valid_records if d.get("category") != "IGNORED"]
     aggregation = build_aggregation(matching_result, reimbursable_records)
 
-    # --- Step 9.-1: expense_data.json (machine-readable, schema v1.0) ---
+    # --- Step 9.-1: expense_data.json (machine-readable, schema v1.1) ---
     expense_data_path = os.path.join(output_dir, "expense_data.json")
     write_expense_data_json(
         expense_data_path,
