@@ -10,7 +10,7 @@ expense_data.json 是下游（quick-reimbursement-helper Stage C、outlook-invoi
 
 两个新需求：
 
-1. **locationCity**：group 级城市字段，格式 `"Wuxi,Jiangsu"`（拼音城市 + 拼音省份）。带省份是为了消除拼音歧义（泰州/台州都是 Taizhou，但分属 Jiangsu/Zhejiang）。
+1. **locationCity**：group 级城市字段，格式 `"Wuxi, Jiangsu"`（拼音城市 + `", "` + 拼音省份，逗号后带空格）。带省份是为了消除拼音歧义（泰州/台州都是 Taizhou，但分属 Jiangsu/Zhejiang）。
 2. **mealType**：MEAL 类 group 的餐段字段。咖啡关键词命中 → `"咖啡"`；否则随机分配 `"中餐"` / `"晚餐"`（不含早餐）。
 
 ## 已确认的决策（用户逐项拍板）
@@ -18,7 +18,8 @@ expense_data.json 是下游（quick-reimbursement-helper Stage C、outlook-invoi
 | # | 决策点 | 结论 |
 |---|--------|------|
 | 1 | 城市无法可靠确定时 | 输出 `null`。**不**沿用 `extract_city` 的 `DEFAULT_CITY="杭州"` 静默兜底（项目规范把静默兜底列为反模式）。不因此加 remark_flags。 |
-| 2 | 直辖市格式 | 城市名重复作省位：`"Shanghai,Shanghai"`。格式恒为两段，下游 `split(",")` 无需分支。 |
+| 2 | 直辖市格式 | 城市名重复作省位：`"Shanghai, Shanghai"`。格式恒为两段，下游 `split(", ")` 无需分支。 |
+| 2b | 分隔符 | `", "`（逗号 + 空格），如 `"Wuxi, Jiangsu"`。（2026-07-14 用户补充确认） |
 | 3 | 火车票站名→城市 | 参考 reimbursement-helper `locationMapping` 的思路：城市名最长前缀匹配 + 少量非同名站别名表。不搬全国站名表。 |
 | 4 | 实现路线 | 方案 A：纯静态表 + 确定性转换。不引入 pypinyin，不改 OCR prompt（避免缓存全量作废）。 |
 | 5 | 表外县级市（昆山/义乌/张家港等） | 输出 `null`，中文原值保留在 `ocr_primary.city`。遇实际 miss 再加补充表（YAGNI）。 |
@@ -34,7 +35,7 @@ v5.8 本地新模块（非上游快照，登记进 `core/__init__.py` 的 Modifi
 1. `CITY_PINYIN: Dict[str, str]` — 中文城市 → 拼音，约 140 条，与 `location.py` 的 `CITY_CODE_MAPPING` 同键集。
    来源：反转 reimbursement-helper `extension/src/utils/location.ts` 的 `englishToChinese` 表。
    - 丢弃别名键（Peking/Canton/Tsingtao/Tientsin），一城一拼音。
-   - 西安取无撇号的 `Xian`。全表统一 `^[A-Za-z]+$` 纯 ASCII。
+   - 西安取无撇号的 `Xian`。城市表统一 `^[A-Za-z]+$` 纯 ASCII（省表因 `Nei Mongol` 例外，见下）。
    - **反转结果必须对照 `CITY_CODE_MAPPING` 键集补齐缺口。** 上游表是 拼音→中文 方向的
      dict，拼音撞键的城市对必然只能收录一个。已核验缺口至少 5 城（上游各只收录了每对的前者）：
      泰州/**台州**（Taizhou）、福州/**抚州**（Fuzhou）、伊春/**宜春**（Yichun）、
@@ -43,7 +44,9 @@ v5.8 本地新模块（非上游快照，登记进 `core/__init__.py` 的 Modifi
      原因。表完整性测试（见测试计划 #1）强制 `CITY_PINYIN` 与 `CITY_CODE_MAPPING` 键集一致，防再漏。
 2. `PROVINCE_PINYIN: Dict[str, str]` — 省码前缀（城市码前两位）→ 省拼音，27 条（22 省 + 5 自治区）。
    如 `"32" → "Jiangsu"`、`"33" → "Zhejiang"`。注意陕西 `"61" → "Shaanxi"` 与山西 `"14" → "Shanxi"` 的拼写区分。
-   自治区用通行简称拼音（内蒙古 `"15" → "InnerMongolia"` 除外，其余如 `"45" → "Guangxi"`、`"54" → "Tibet"`、`"65" → "Xinjiang"`、`"64" → "Ningxia"`）。
+   自治区用官方罗马化（2026-07-14 用户确认）：`"45" → "Guangxi"`、`"54" → "Xizang"`、
+   `"65" → "Xinjiang"`、`"15" → "Nei Mongol"`（含空格）、`"64" → "Ningxia"`。
+   因 `"Nei Mongol"` 含空格，省位不保证纯 ASCII 单词——下游解析应以 `", "` 分隔符切分，而非按空格。
    直辖市前缀（11/12/31/50）不在此表——由 `to_location_city` 特判为城市名重复。
 3. `STATION_TO_CITY: Dict[str, str]` — 非同名站别名，仅 5 条：
    汉口→武汉、武昌→武汉、临平南→杭州、中川机场东→兰州、河东机场→银川。
@@ -57,10 +60,10 @@ to_location_city(chinese_city: Optional[str]) -> Optional[str]
 ```
 
 - 入参中文城市名（已去"市"后缀；调用方负责先做英文→中文归一）。
-- 查 `CITY_CODE_MAPPING` 得城市码；前两位 ∈ {11,12,31,50} → 直辖市，省位=城市拼音（`"Shanghai,Shanghai"`）；否则查 `PROVINCE_PINYIN` 得省拼音。
+- 查 `CITY_CODE_MAPPING` 得城市码；前两位 ∈ {11,12,31,50} → 直辖市，省位=城市拼音（`"Shanghai, Shanghai"`）；否则查 `PROVINCE_PINYIN` 得省拼音。
 - 城市查 `CITY_PINYIN` 得城市拼音。任一环节查不到 → `None`。
-- 输出 `f"{city_pinyin},{province_pinyin}"`，逗号后无空格。
-- 歧义消解示例：泰州（3212）→ `"Taizhou,Jiangsu"`；台州（3310）→ `"Taizhou,Zhejiang"`。
+- 输出 `f"{city_pinyin}, {province_pinyin}"`，分隔符为逗号 + 空格。
+- 歧义消解示例：泰州（3212）→ `"Taizhou, Jiangsu"`；台州（3310）→ `"Taizhou, Zhejiang"`。
 
 ```
 extract_location_city(ocr: Dict, category: str) -> Optional[str]
@@ -132,7 +135,7 @@ v5.3 从 `core/classify.py` 快照删除 `detect_meal_type` + `COFFEE_KEYWORDS`�
 `tests/test_location_city.py` + `tests/test_meal_type.py`（新）+ 现有三个文件的 schema 断言更新：
 
 1. **表完整性**：`CITY_CODE_MAPPING` 每个城市 `to_location_city` 均非 None（防拼音表漏项）；`CITY_PINYIN` 全值匹配 `^[A-Za-z]+$`；`PROVINCE_PINYIN` 覆盖 `CITY_CODE_MAPPING` 出现的全部非直辖市省码前缀。
-2. **to_location_city**：无锡→`Wuxi,Jiangsu`；上海→`Shanghai,Shanghai`；泰州/台州分省；陕西城市（西安→`Xian,Shaanxi`）vs 山西城市（太原→`Taiyuan,Shanxi`）；未知城市（昆山）→None；None/空串→None。
+2. **to_location_city**：无锡→`Wuxi, Jiangsu`；上海→`Shanghai, Shanghai`；泰州/台州分省；陕西城市（西安→`Xian, Shaanxi`）vs 山西城市（太原→`Taiyuan, Shanxi`）；自治区罗马化（拉萨→`Lhasa, Xizang`、呼和浩特→`Hohhot, Nei Mongol`）；未知城市（昆山）→None；None/空串→None。
 3. **站名解析**：上海虹桥→上海、无锡东→无锡（前缀）；汉口/武昌→武汉（别名）；未知站→None。
 4. **extract_location_city 分链**：网约车只信 LLM city 且税号不参与；TRAIN 走 arrivalStation；MEAL/MOBILE 走税号；水单英文 city "WUXI" 归一成功；三链全空返回 None（**不是杭州**）。
 5. **meal_type**：中文关键词（星巴克/瑞幸）与英文关键词（Starbucks/MANNER，大小写混排）命中→咖啡；非咖啡→值 ∈ {中餐, 晚餐}；None vendor→值 ∈ {中餐, 晚餐}。
