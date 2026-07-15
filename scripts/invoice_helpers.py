@@ -592,6 +592,24 @@ def extract_jincai_url(body):
     return None
 
 
+
+def extract_fpyun_url(body):
+    """Extract 发票云 (fpyun.com.cn) direct PDF download URL from email body.
+
+    发票云 emails contain a direct download link:
+      https://sdapi.fpyun.com.cn/invoice/qd/download/getInvoiceFile?fptqm={取票码}&type=1
+    type=1 is PDF format. No redirect resolution needed — direct GET returns PDF bytes.
+    """
+    # Match the download URL with type=1 (PDF) specifically
+    urls = re.findall(
+        r'https?://sdapi\.fpyun\.com\.cn/invoice/qd/download/getInvoiceFile\?fptqm=[\w]+&type=1',
+        body
+    )
+    if urls:
+        return urls[0]
+    return None
+
+
 def extract_keruyun_short_url(body):
     """Find 阿里克如云 short link. Returns marker for single-step 302 resolution."""
     urls = re.findall(r'https?://invoice\.keruyun\.com/s/\w+', body)
@@ -788,6 +806,14 @@ def classify_email(msg_data):
     if keruyun_marker:
         result["method"] = "LINK_KERUYUN"
         result["download_url"] = keruyun_marker
+        if result["doc_type"] == "UNKNOWN":
+            result["doc_type"] = "TAX_INVOICE"
+        return result
+
+    fpyun_url = extract_fpyun_url(body)
+    if fpyun_url:
+        result["method"] = "LINK_FPYUN"
+        result["download_url"] = fpyun_url
         if result["doc_type"] == "UNKNOWN":
             result["doc_type"] = "TAX_INVOICE"
         return result
