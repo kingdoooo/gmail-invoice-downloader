@@ -1711,7 +1711,7 @@ def run_download(ctx: RunContext, search_state: dict) -> dict:
                 d, fl = download_zip(client, c, ctx.pdfs_dir, ctx.log)
             elif method in ("LINK_FAPIAO_COM", "LINK_XFORCEPLUS", "LINK_BAIWANG",
                             "LINK_NUONUO", "LINK_CHINATAX", "LINK_BWJF",
-                            "LINK_JINCAI", "LINK_KERUYUN"):
+                            "LINK_JINCAI", "LINK_KERUYUN", "LINK_FPYUN"):
                 known_paths = [r["path"] for r in downloaded if r.get("path")]
                 d, fl = download_link(c, ctx.pdfs_dir, ctx.log, known_paths=known_paths)
             else:
@@ -2373,7 +2373,7 @@ def _drive_oneshot(args) -> None:
                 d, fl = download_zip(client, c, pdfs_dir, log)
             elif method in ("LINK_FAPIAO_COM", "LINK_XFORCEPLUS", "LINK_BAIWANG",
                             "LINK_NUONUO", "LINK_CHINATAX", "LINK_BWJF",
-                            "LINK_JINCAI", "LINK_KERUYUN"):
+                            "LINK_JINCAI", "LINK_KERUYUN", "LINK_FPYUN"):
                 known_paths = [r["path"] for r in downloaded if r.get("path")]
                 d, fl = download_link(c, pdfs_dir, log, known_paths=known_paths)
             else:
