@@ -2,7 +2,7 @@
 
 批量下载 Gmail 里的报销票据，自动 OCR、配对、出交付物。覆盖中国境内酒店住宿（发票 + 水单）、餐饮、网约车（发票 + 行程单）、话费等常见报销场景，一条命令跑完 10 步 pipeline。
 
-支持多种 AI Agent（OpenClaw、Quick 等）做报销自动化的开发者，也可以当独立 CLI 单独用。
+支持多种 AI Agent（OpenClaw、Quick 等）做报销自动化的开发者，也可以当独立 CLI 单独用。Amazon Quick 用户请看 [`quick_install_guide.md`](quick_install_guide.md)（含 Run MCP 的安装与配置 —— Quick 沙盒不能直接执行 shell，需要这个极简 MCP 代跑命令）。
 
 > 目前只附带 Gmail OAuth 配置指南。下载 + OCR + 匹配 + 报告这套后半段跟邮件源解耦 —— 只要另一个邮箱（Outlook、Lark Mail、企业邮箱 IMAP 等）能通过 API / connector 拿到附件和正文，改一个 `GmailClient` 实现就能复用。
 
@@ -13,6 +13,7 @@
 - `下载报告.md` — 带金额汇总表、P1/P2/P3 匹配详情、跨季度边界项说明的中文报告
 - `发票汇总.csv` — UTF-8 BOM，Excel 直接打开，带小计 + 总计行
 - `missing.json` — Agent 可读的状态机（`converged` / `needs_retry` / `max_iterations_reached` / `user_action_required`），v1.0 schema
+- `expense_data.json` — 机读入口（schema v1.1），供下游报销工具消费：已配对 groups（每条含 `locationCity`，如 `"Wuxi, Jiangsu"`，城市不明为 null）、orphans、unparsed 与汇总
 - `发票打包_<时间>.zip` — 交给财务的最终打包（仅 PDF + MD + CSV）
 
 覆盖的票据类型：
@@ -88,7 +89,7 @@ Agent 自动做的事：`pip install -r requirements.txt`、`python3 scripts/doc
 ## 开发
 
 ```bash
-# 229 个测试，全量 ~6 秒，离线 mock 了 Gmail + LLM
+# 425 个测试，全量 ~10 秒，离线 mock 了 Gmail + LLM
 python3 -m pytest tests/ -q
 
 # 跑集成测试需要真实 PDF 样本，默认路径：
