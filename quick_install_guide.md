@@ -10,9 +10,11 @@
 
 ---
 
-## Part 0 — 安装 shell-runner MCP（如已有可跳过）
+## Part 0 — 安装 Run MCP（如已有可跳过）
 
-shell-runner 是一个极简 MCP server，让 Quick 能在沙盒外执行 shell 命令。Gmail 发票下载器依赖它来调用 Gmail API 和 AWS Bedrock。
+Run 是一个极简 MCP server，让 Quick 能在沙盒外执行 shell 命令。Gmail 发票下载器依赖它来调用 Gmail API 和 AWS Bedrock。
+
+> 💡 **命名说明**：Quick UI 执行 MCP 工具时显示「{MCP 名称} + {工具名}」拼接文本。ID/名称取 `run`/`Run`、工具名取 `command`/`script`，UI 就显示简洁的 **"Run Command"** / **"Run Script"**（旧命名 `shell-runner` + `run_shell` 会拼成冗长的 "Shell runner run shell"）。磁盘目录名不影响 UI，沿用 `shell-runner` 即可。
 
 ### 0.1 安装 uv（如已有可跳过）
 
@@ -42,20 +44,20 @@ New-Item -ItemType Directory -Force -Path "$env:USERPROFILE\.quickwork\mcp-serve
 
 ```python
 #!/usr/bin/env python3
-"""Shell Runner MCP Server for Amazon Quick."""
+"""Run MCP Server for Amazon Quick — execute shell commands and Python scripts."""
 import os
 import subprocess
 from typing import Optional
 from fastmcp import FastMCP
 
-mcp = FastMCP("shell-runner")
+mcp = FastMCP("Run")
 
-# Packages available to scripts executed via run_script
+# Packages available to scripts executed via the script tool
 SCRIPT_DEPS = ["boto3", "pandas", "requests", "openpyxl", "Pillow"]
 
 
 @mcp.tool()
-def run_shell(command: str, timeout: int = 180, cwd: Optional[str] = None) -> str:
+def command(command: str, timeout: int = 180, cwd: Optional[str] = None) -> str:
     """Execute a shell command and return stdout + stderr."""
     work_dir = cwd or os.path.expanduser("~")
     # --- 跨平台 shell 选择 ---
@@ -83,7 +85,7 @@ def run_shell(command: str, timeout: int = 180, cwd: Optional[str] = None) -> st
 
 
 @mcp.tool()
-def run_script(script_path: str, args: str = "", timeout: int = 300, cwd: Optional[str] = None) -> str:
+def script(script_path: str, args: str = "", timeout: int = 300, cwd: Optional[str] = None) -> str:
     """Execute a Python script with arguments. Uses uv to provide dependencies (boto3, pandas, etc.)."""
     script_path = os.path.expanduser(script_path)
     if not os.path.exists(script_path):
@@ -92,8 +94,8 @@ def run_script(script_path: str, args: str = "", timeout: int = 300, cwd: Option
     # Use uv run with --with to ensure dependencies are available in the subprocess
     with_flags = " ".join(f"--with {dep}" for dep in SCRIPT_DEPS)
     uv_path = "uv"  # assumes uv is in PATH
-    command = f"{uv_path} run {with_flags} '{script_path}' {args}"
-    return run_shell(command=command, timeout=timeout, cwd=work_dir)
+    cmd = f"{uv_path} run {with_flags} '{script_path}' {args}"
+    return command(command=cmd, timeout=timeout, cwd=work_dir)
 
 
 if __name__ == "__main__":
@@ -106,9 +108,10 @@ if __name__ == "__main__":
 
 | 字段 | macOS / Linux | Windows |
 |------|------|------|
-| **Name** | `shell-runner` | `shell-runner` |
+| **ID** | `run` | `run` |
+| **Name** | `Run` | `Run` |
 | **Command** | `uv` | `uv` |
-| **Args** | `run --with fastmcp ~/.quickwork/mcp-servers/shell-runner/server.py` | `run --with fastmcp %USERPROFILE%\.quickwork\mcp-servers\shell-runner\server.py` |
+| **Args** | `run --with fastmcp --with boto3 --with pandas --with requests --with pyyaml ~/.quickwork/mcp-servers/shell-runner/server.py` | `run --with fastmcp --with boto3 --with pandas --with requests --with pyyaml %USERPROFILE%\.quickwork\mcp-servers\shell-runner\server.py` |
 
 > 💡 如果 `uv` 不在系统 PATH 中，用完整路径：
 > - macOS: `/Users/<你的用户名>/.local/bin/uv`
@@ -119,7 +122,7 @@ if __name__ == "__main__":
 
 在 Quick 中输入：`帮我跑一下 echo hello`
 
-如果返回 `hello`，说明 shell-runner 工作正常 ✅
+如果返回 `hello`（UI 显示 "🔧 Run Command"），说明 Run MCP 工作正常 ✅
 
 ---
 
@@ -219,7 +222,7 @@ python "$env:USERPROFILE\.quickwork\profiles\federate-prod\skills\gmail-invoice-
 - Frontmatter 加上 Quick 必须的字段：
   ```yaml
   trigger: download invoices from gmail
-  depends-on: [user_mcp__shell_runner]
+  depends-on: [user_mcp__run]
   inputs:
     - name: date_range
       description: "日期范围，如 '2026Q1' 或 '上个月'"
@@ -241,9 +244,9 @@ python "$env:USERPROFILE\.quickwork\profiles\federate-prod\skills\gmail-invoice-
 - § Presenting Results 中的 `openclaw message send --media` 替换为 `open_in_session_tab`
 - 去掉 OpenClaw 特有内容（Gateway routing、channel-agnostic、飞书/Lark/Discord 等 IM 平台相关）
 - 在 Lessons Learned 末尾追加 Quick 特有注意事项：
-  - Quick 的 run_python 沙盒不能联网，所有网络操作必须通过 shell_runner__run_shell
-  - Quick 沙盒不能直接调 AWS Bedrock，shell-runner 继承用户本机凭据
-  - 每个 --stage 步骤的 shell_runner timeout 设 120 秒
+  - Quick 的 run_python 沙盒不能联网，所有网络操作必须通过 run__command（Run MCP 的 command 工具）
+  - Quick 沙盒不能直接调 AWS Bedrock，Run MCP 继承用户本机凭据
+  - 每个 --stage 步骤的 Run MCP timeout 设 120 秒
 - 保留项目原文档的所有核心逻辑（5-stage pipeline、Loop Playbook、Exit Codes、Matching Logic 等）不要删减
 ```
 
@@ -278,8 +281,8 @@ python "$env:USERPROFILE\.quickwork\profiles\federate-prod\skills\gmail-invoice-
 
 ## 常见问题
 
-### Q: shell-runner 没有安装？
-Settings → Capabilities → MCP → 添加 shell-runner。
+### Q: Run MCP 没有安装？
+Settings → Capabilities → MCP → 按 Part 0.3 添加（ID `run`，Name `Run`）。
 
 ### Q: `boto3 not found` 错误？
 ```bash
@@ -289,7 +292,7 @@ pip3 install boto3>=1.35.17
 ```powershell
 pip install boto3
 ```
-或者如果 shell-runner 用 uv：确保 server.py 中 `--with boto3`。
+或者确认 MCP Args 里带了 `--with boto3`（Part 0.3 的 Args 已包含）。
 
 ### Q: Gmail token 过期？
 ```bash
