@@ -287,7 +287,15 @@ class GmailClient:
 
 def build_query(start, end, exclusions):
     rules = " ".join(e["rule"] for e in exclusions)
-    return f"after:{start} before:{end} ({INVOICE_KEYWORDS}) {rules}"
+    # v5.9: scope to received mail only. Without this, Gmail search defaults to
+    # "All Mail" (incl. Sent/Drafts/Chats), so invoices the user *forwards* or
+    # *sends out* (e.g. batching older receipts for reimbursement) get pulled in
+    # with the SEND date, not the receive date — polluting a month-scoped search
+    # with older trips. -in:sent -in:chats -in:draft excludes only the user's own
+    # outgoing/draft/chat messages. Looser than in:inbox: it still catches
+    # invoices auto-archived by a filter or sorted into a category tab.
+    scope = "-in:sent -in:chats -in:draft"
+    return f"{scope} after:{start} before:{end} ({INVOICE_KEYWORDS}) {rules}"
 
 
 def load_exclusions(skill_dir):
@@ -504,13 +512,46 @@ def download_link(entry, pdfs_dir, log, known_paths=None):
     date_str = pick_date(entry)
     fname = generate_filename(date_str, merchant, entry["doc_type"])
     out = make_unique_path(pdfs_dir, fname)
-    r = subprocess.run(
-        ["curl", "-sL", "--max-time", "60", "-o", out, url],
-        capture_output=True, text=True,
-    )
+    # v5.8: robust fetch with anti-bot cookie replay.
+    # Some platforms (Baiwang pis.baiwang.com, Aliyun-WAF-fronted endpoints)
+    # answer the FIRST request with HTTP 200 + empty body + a `set-cookie:
+    # acw_tc=...` challenge, expecting the client to replay that cookie on a
+    # retry. A one-shot `curl -sL` (no cookie jar) therefore writes a 0-byte
+    # file and curl still exits 0, so the failure was silent-ish (recorded as
+    # "Unknown ()"). We now: (1) fetch with a cookie jar + browser UA, then
+    # (2) if the body is empty / non-PDF, retry once replaying the captured
+    # challenge cookie. This recovers the ~20% of LINK_BAIWANG invoices that
+    # hit the challenge, plus any other acw_tc-gated links.
+    _MOBILE_UA = ("Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) "
+                  "AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148")
+    jar = out + ".cookies"
+
+    def _curl(replay_cookie):
+        cmd = ["curl", "-sL", "--max-time", "60", "-A", _MOBILE_UA,
+               "-c", jar]
+        if replay_cookie:
+            cmd += ["-b", jar, "-H", "Referer: https://pis.baiwang.com/"]
+        cmd += ["-o", out, url]
+        return subprocess.run(cmd, capture_output=True, text=True)
+
+    r = _curl(replay_cookie=False)
     if r.returncode != 0:
+        try:
+            os.remove(jar)
+        except OSError:
+            pass
         return [], [{"subject": entry.get("subject"), "reason": f"curl failed: {r.stderr[:150]}", "url": url}]
     ok, info = validate_pdf_header(out)
+    # Retry replaying the anti-bot challenge cookie if the first body was
+    # empty or a non-PDF error page (acw_tc challenge pattern).
+    if not ok and (os.path.getsize(out) == 0 or "Unknown" in info or "HTML" in info):
+        r = _curl(replay_cookie=True)
+        if r.returncode == 0:
+            ok, info = validate_pdf_header(out)
+    try:
+        os.remove(jar)
+    except OSError:
+        pass
     # In-run dedup: if byte-identical to a file we already downloaded this run,
     # drop the new copy. Scope must be this-run-only — scanning the whole pdfs_dir
     # would let stale files from previous runs silently swallow new downloads,

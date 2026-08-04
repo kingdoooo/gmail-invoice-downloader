@@ -195,7 +195,7 @@ references/
 从 `learned_exclusions.json` 读所有排除规则（发件人/主题黑名单），拼成 Gmail query：
 
 ```
-after:{START} before:{END} ({INVOICE_KEYWORDS}) {EXCLUSIONS}
+-in:sent -in:chats -in:draft after:{START} before:{END} ({INVOICE_KEYWORDS}) {EXCLUSIONS}
 ```
 
 `INVOICE_KEYWORDS`：发票 OR invoice OR 水单 OR receipt OR folio OR e-folio OR 账单 OR 话费 OR 滴滴 OR 行程报销单 OR 电子发票 OR (from:12306@rails.com.cn has:attachment)
