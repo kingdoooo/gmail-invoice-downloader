@@ -13,7 +13,7 @@ https://gitlab.aws.dev/kentpeng/gmail-invoice-downloader/-/blob/main/quick_insta
 
 手工安装步骤见 [`quick_install_guide.md`](quick_install_guide.md)。
 
-> 目前只附带 Gmail OAuth 配置指南。下载 + OCR + 匹配 + 报告这套后半段跟邮件源解耦 —— 只要另一个邮箱（Outlook、Lark Mail、企业邮箱 IMAP 等）能通过 API / connector 拿到附件和正文，改一个 `GmailClient` 实现就能复用。
+> 目前只附带 Gmail OAuth 配置指南。下载 + OCR + 匹配 + 报告这套后半段跟邮件源解耦 —— 只要另一个邮箱（Outlook、Lark Mail、企业邮箱 IMAP 等）能通过 API / connector 拿到附件和正文，改一个 `GmailClient` 实现就能复用。Outlook 用户可参考已有的移植实现：[outlook-invoice-downloader](https://gitlab.aws.dev/kentpeng/outlook-invoice-downloader)。
 
 ## 能做什么
 

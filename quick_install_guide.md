@@ -118,13 +118,10 @@ if __name__ == "__main__":
 |------|------|------|
 | **ID** | `run` | `run` |
 | **Name** | `Run` | `Run` |
-| **Command** | `uv` | `uv` |
+| **Command** | `/Users/<你的用户名>/.local/bin/uv` | `C:\Users\<你的用户名>\.local\bin\uv.exe` |
 | **Args** | `run --with fastmcp --with boto3 --with pandas --with requests --with pyyaml ~/.quickwork/mcp-servers/shell-runner/server.py` | `run --with fastmcp --with boto3 --with pandas --with requests --with pyyaml %USERPROFILE%\.quickwork\mcp-servers\shell-runner\server.py` |
 
-> 💡 如果 `uv` 不在系统 PATH 中，用完整路径：
-> - macOS: `/Users/<你的用户名>/.local/bin/uv`
-> - Linux: `~/.local/bin/uv`  
-> - Windows: `%USERPROFILE%\.local\bin\uv.exe`
+> ⚠️ **Command 必须填 `uv` 的完整路径**，只写 `uv` 会启动失败 —— Quick 拉起 MCP 进程时不加载 shell 的 PATH。不确定路径时用 `which uv`（macOS / Linux）或 `where uv`（Windows）查一下再填。
 
 ### 0.4 验证
 
