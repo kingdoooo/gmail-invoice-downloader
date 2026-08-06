@@ -2,7 +2,16 @@
 
 批量下载 Gmail 里的报销票据，自动 OCR、配对、出交付物。覆盖中国境内酒店住宿（发票 + 水单）、餐饮、网约车（发票 + 行程单）、话费等常见报销场景，一条命令跑完 10 步 pipeline。
 
-支持多种 AI Agent（OpenClaw、Quick 等）做报销自动化的开发者，也可以当独立 CLI 单独用。Amazon Quick 用户请看 [`quick_install_guide.md`](quick_install_guide.md)（含 Run MCP 的安装与配置 —— Quick 沙盒不能直接执行 shell，需要这个极简 MCP 代跑命令）。
+支持多种 AI Agent（OpenClaw、Quick 等）做报销自动化的开发者，也可以当独立 CLI 单独用。
+
+**Amazon Quick 用户**：推荐直接把安装指南的完整链接丢进 Quick 对话框，让它带你走完全程 —— 包括 Run MCP 的安装（Quick 沙盒不能直接执行 shell，需要这个极简 MCP 代跑命令；但沙盒可以用内置浏览器查看链接内容，所以 Quick 能照着指南一步步指导你装好 Run MCP，之后就能自己完成 clone、装依赖、自检）。例如在 Quick 里输入：
+
+```
+按照这个指南帮我安装 Gmail 发票下载器（含 Run MCP）：
+https://gitlab.aws.dev/kentpeng/gmail-invoice-downloader/-/blob/main/quick_install_guide.md
+```
+
+手工安装步骤见 [`quick_install_guide.md`](quick_install_guide.md)。
 
 > 目前只附带 Gmail OAuth 配置指南。下载 + OCR + 匹配 + 报告这套后半段跟邮件源解耦 —— 只要另一个邮箱（Outlook、Lark Mail、企业邮箱 IMAP 等）能通过 API / connector 拿到附件和正文，改一个 `GmailClient` 实现就能复用。
 
@@ -27,8 +36,9 @@
 ## 快速开始
 
 ```bash
-# 1. clone
-git clone git@github.com:kingdoooo/gmail-invoice-downloader.git
+# 1. clone（内部 GitLab 需先完成 Midway 认证：mwinit -f）
+mwinit -f
+git clone git@ssh.gitlab.aws.dev:kentpeng/gmail-invoice-downloader.git
 cd gmail-invoice-downloader
 
 # 2. 装依赖（用到 curl + poppler-utils，需要先 brew install）

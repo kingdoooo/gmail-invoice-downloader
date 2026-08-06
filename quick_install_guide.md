@@ -1,5 +1,13 @@
 # Gmail 发票下载器 — Amazon Quick 安装指南
 
+> 💡 **推荐方式：让 Quick 自己装。** 装好 Run MCP（见 Part 0）后，直接把 repo 链接丢进 Quick 对话框，例如：
+>
+> ```
+> 帮我安装这个 Skill：https://gitlab.aws.dev/kentpeng/gmail-invoice-downloader
+> ```
+>
+> Quick 会自己完成 clone、装依赖、跑 `doctor.py` 自检，遇到问题（如未 `mwinit -f`）也会提示你处理 —— 比逐步手工执行下面的安装步骤更顺畅。下面的手工步骤留作参考和排障用。
+
 ## 前置条件
 
 1. **Amazon Quick** 已安装并配置
@@ -130,19 +138,21 @@ if __name__ == "__main__":
 
 ### Step 1 — 克隆项目到 Skill 目录
 
+> ⚠️ 内部 GitLab 需要 Midway 认证 —— clone 前先运行 `mwinit -f`，否则会认证失败。
+
 ```bash
 # 确定你的 Quick profile 名（通常是 federate-prod，可通过 ls 查看）
 # macOS / Linux
 PROFILE=federate-prod
 SKILL_DIR=~/.quickwork/profiles/$PROFILE/skills/gmail-invoice-downloader
-git clone https://github.com/kingdoooo/gmail-invoice-downloader.git "$SKILL_DIR"
+git clone https://gitlab.aws.dev/kentpeng/gmail-invoice-downloader.git "$SKILL_DIR"
 ```
 
 ```powershell
 # Windows (PowerShell)
 $PROFILE_NAME = "federate-prod"
 $SKILL_DIR = "$env:USERPROFILE\.quickwork\profiles\$PROFILE_NAME\skills\gmail-invoice-downloader"
-git clone https://github.com/kingdoooo/gmail-invoice-downloader.git "$SKILL_DIR"
+git clone https://gitlab.aws.dev/kentpeng/gmail-invoice-downloader.git "$SKILL_DIR"
 ```
 
 ### Step 2 — 安装系统依赖
