@@ -1487,15 +1487,26 @@ def _is_out_of_range(business_date: str, run_start: str, run_end: str) -> bool:
 def _search_suggestion_for_item(
     kind: str,
     needed_for: Dict[str, Any],
+    today: Optional[_dt.date] = None,
 ) -> Optional[Dict[str, Any]]:
     """Build a Gmail search suggestion for a missing-item kind.
 
     kind: one of 'hotel_folio', 'hotel_invoice', 'ridehailing_receipt',
           'ridehailing_invoice', 'extraction_failed'.
     needed_for: the OCR-extracted fields from the half we already have.
+    today: injectable clock for tests (defaults to the real date).
+
+    date_range_end is always tomorrow: the paired email may arrive any
+    time up to now (hotels send folios 3-14 days after checkout — the
+    2026-08-06 喜来登 incident), and the CLI --end feeds Gmail `before:`
+    which is exclusive, so covering today requires today+1. A wide
+    server-side date filter costs nothing; the query keywords do the
+    narrowing.
     """
     tx_date = needed_for.get("transactionDate") or needed_for.get("checkOutDate")
     vendor = needed_for.get("vendorName") or needed_for.get("hotelName") or ""
+    today = today or _dt.date.today()
+    end = (today + _dt.timedelta(days=1)).isoformat().replace("-", "/")
 
     # Extract brand keyword from vendor name for query (best-effort)
     brand_keywords = []
@@ -1516,47 +1527,49 @@ def _search_suggestion_for_item(
             return None
 
     if kind == "hotel_folio":
-        # Need the folio that matches this invoice
-        start = _shift(tx_date, -2)
-        end = _shift(tx_date, 2)
+        # Need the folio that matches this invoice. Anchor on the stay
+        # (checkInDate) when available: tx_date is the invoice issue date,
+        # often days after checkout, while the folio can be emailed at
+        # checkout. The -2 margin absorbs timezone day-boundary skew and
+        # OCR date errors, not business logic.
+        anchor = needed_for.get("checkInDate") or needed_for.get("checkOutDate") or tx_date
+        start = _shift(anchor, -2)
         brand_part = " ".join(brand_keywords) if brand_keywords else ""
         return {
-            "query": f'水单 OR folio OR "Guest Folio" {brand_part}'.strip(),
+            "query": f'水单 OR folio OR "Guest Folio" OR 账单 OR 电子账单 {brand_part}'.strip(),
             "date_range_start": start or "",
-            "date_range_end": end or "",
+            "date_range_end": end,
             "priority": "high",
         }
 
     if kind == "hotel_invoice":
-        # Invoice typically arrives 3-10 days after checkout
+        # Invoice typically arrives 3-10 days after checkout, but can be
+        # issued much later — don't cap the window short of today.
         start = _shift(tx_date, 0)
-        end = _shift(tx_date, 10)
         brand_part = " ".join(brand_keywords) if brand_keywords else ""
         return {
             "query": f"发票 (住宿 OR 房费) {brand_part}".strip(),
             "date_range_start": start or "",
-            "date_range_end": end or "",
+            "date_range_end": end,
             "priority": "high",
         }
 
     if kind == "ridehailing_receipt":
         start = _shift(tx_date, -2)
-        end = _shift(tx_date, 2)
         return {
             "query": "行程报销 OR 行程单 滴滴 OR 高德 OR 曹操 OR 首汽",
             "date_range_start": start or "",
-            "date_range_end": end or "",
+            "date_range_end": end,
             "priority": "medium",
         }
 
     if kind == "ridehailing_invoice":
         # Ride-hailing invoices may be issued later, month-end
         start = _shift(tx_date, 0)
-        end = _shift(tx_date, 30)
         return {
             "query": "发票 (滴滴 OR 高德 OR 网约车 OR 客运服务)",
             "date_range_start": start or "",
-            "date_range_end": end or "",
+            "date_range_end": end,
             "priority": "medium",
         }
 

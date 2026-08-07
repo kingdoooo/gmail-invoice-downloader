@@ -2,6 +2,18 @@
 
 本项目的版本声明仅在 `SKILL.md` 第 1 行（`# Gmail Invoice Downloader (vX.Y)`）。下方记录每个版本的发布说明；最新版本在最上面。
 
+## v5.11.1 — 补搜关键词 + 日期窗口修复 (2026-08-07)
+
+**动机**：2026-08-06 事故——厦门集美喜来登水单邮件（主题"…电子账单"，退房后 12 天收件）补搜 0 命中。双失配：hotel_folio query 模板缺"账单"系关键词（万豪/喜来登/希尔顿等国际酒店主题用"电子账单"不用"水单/folio"）；日期窗口 `tx_date ± 2 天` 锚定开票日且上限过紧（酒店水单退房后 3-14 天才发）。
+
+- **fix(postprocess):** `_search_suggestion_for_item` hotel_folio query 加 `OR 账单 OR 电子账单`；start 锚点改为 `checkInDate → checkOutDate → tx_date` 优先级（开票日常晚于退房，水单可在退房当天发出；-2 margin 吸收时区切日和 OCR 日期误差）；**全部 4 个 kind 的 `date_range_end` 统一改为明天**（`before:` 开区间，end=today 会漏掉今天收到的邮件；服务端日期过滤放宽零成本，收窄靠 query 关键词）。签名加 `today: Optional[date] = None` 可注入时钟（仿 `zip_output(now=)` 模式）。
+- **docs(SKILL):** missing.json 示例的 search_suggestion 同步新模板 + 日期注释。
+- **test(suite):** 432 passed（+7）。新增 `TestSearchSuggestion`：关键词、end=明天、checkin 锚定、fallback、其余 kind start 不变、喜来登事故回归用例（8/6 收件必须落在窗口内）、extraction_failed 返回 None。
+
+### Agent 合约变化
+
+- 无 schema 变化。`search_suggestion.date_range_end` 语义从"业务日期 + N 天"变为"恒为明天"——Agent 侧 `max(date_range_end)` 聚合逻辑不受影响。
+
 ## v5.8 — 货币感知的 IGNORED 摘要 + run_supplemental 静默分支 (2026-05-03)
 
 **动机**：2025Q1 批次复盘三个独立但互相牵扯的问题：USD Anthropic 账单在 §IGNORED 显示 `¥10.00`；摘要里 `📭 已忽略 N 张（详见 MD）` 信息太少用户不翻 MD 看不到 sender + CTA；`status=needs_retry` 时 Skill 发一次中间 zip，Agent 跑补搜后又发一次最终 zip，用户收到 2 份交付物前者作废（CSV/MD/zip 均会变）。

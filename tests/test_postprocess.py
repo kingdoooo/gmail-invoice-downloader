@@ -13,6 +13,7 @@ Priority (per test plan 2026-04-30):
 """
 from __future__ import annotations
 
+import datetime as _dt
 import json
 import os
 import shutil
@@ -52,6 +53,7 @@ from postprocess import (
     VALID_CONFIDENCES,
     _compute_convergence_hash,
     _dedup_by_ocr_business_key,
+    _search_suggestion_for_item,
     _to_matching_input,
     analyze_pdf_batch,
     build_aggregation,
@@ -1876,6 +1878,74 @@ def _empty_matching_result():
         "hotel": {"matched": [], "unmatched_invoices": [], "unmatched_folios": []},
         "ridehailing": {"matched": [], "unmatched_invoices": [], "unmatched_receipts": []},
     }
+
+
+class TestSearchSuggestion:
+    """_search_suggestion_for_item — supplemental search query/date windows.
+
+    Regression anchor: 2026-08-06 喜来登 incident — folio email titled
+    "电子账单" received 12 days after checkout was missed because the old
+    template lacked 账单 keywords and the window was tx_date ± 2 days.
+    """
+
+    TODAY = _dt.date(2026, 8, 7)
+    TOMORROW = "2026/08/08"
+
+    def test_hotel_folio_query_includes_bill_keywords(self):
+        s = _search_suggestion_for_item(
+            "hotel_folio", {"transactionDate": "2026-07-25"}, today=self.TODAY)
+        assert "账单" in s["query"]
+        assert "电子账单" in s["query"]
+        assert "水单" in s["query"]  # original keywords retained
+
+    def test_all_kinds_end_is_tomorrow(self):
+        # Gmail before: is exclusive — covering today requires today+1
+        for kind in ("hotel_folio", "hotel_invoice",
+                     "ridehailing_receipt", "ridehailing_invoice"):
+            s = _search_suggestion_for_item(
+                kind, {"transactionDate": "2026-07-25"}, today=self.TODAY)
+            assert s["date_range_end"] == self.TOMORROW, kind
+
+    def test_hotel_folio_start_anchors_on_checkin(self):
+        s = _search_suggestion_for_item(
+            "hotel_folio",
+            {"transactionDate": "2026-07-30", "checkInDate": "2026-07-24"},
+            today=self.TODAY)
+        assert s["date_range_start"] == "2026/07/22"  # checkin - 2
+
+    def test_hotel_folio_start_falls_back_to_tx_date(self):
+        s = _search_suggestion_for_item(
+            "hotel_folio", {"transactionDate": "2026-07-25"}, today=self.TODAY)
+        assert s["date_range_start"] == "2026/07/23"  # tx_date - 2
+
+    def test_other_kinds_start_unchanged(self):
+        base = {"transactionDate": "2026-07-25"}
+        assert _search_suggestion_for_item(
+            "hotel_invoice", base, today=self.TODAY)["date_range_start"] == "2026/07/25"
+        assert _search_suggestion_for_item(
+            "ridehailing_receipt", base, today=self.TODAY)["date_range_start"] == "2026/07/23"
+        assert _search_suggestion_for_item(
+            "ridehailing_invoice", base, today=self.TODAY)["date_range_start"] == "2026/07/25"
+
+    def test_sheraton_incident_regression(self):
+        # Stay 7/24-7/25, invoice issued 7/25, folio email received 8/6.
+        # The window [start, end) must cover 8/6 and the query must match
+        # a "电子账单" subject with the brand keyword.
+        s = _search_suggestion_for_item(
+            "hotel_folio",
+            {"transactionDate": "2026-07-25", "checkInDate": "2026-07-24",
+             "checkOutDate": "2026-07-25", "vendorName": "厦门集美喜来登大酒店"},
+            today=self.TODAY)
+        start = _dt.date.fromisoformat(s["date_range_start"].replace("/", "-"))
+        end = _dt.date.fromisoformat(s["date_range_end"].replace("/", "-"))
+        email_day = _dt.date(2026, 8, 6)
+        assert start <= email_day < end
+        assert "电子账单" in s["query"]
+        assert "喜来登" in s["query"]
+
+    def test_extraction_failed_returns_none(self):
+        assert _search_suggestion_for_item(
+            "extraction_failed", {}, today=self.TODAY) is None
 
 
 class TestMissingJsonStateMachine:

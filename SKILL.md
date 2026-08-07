@@ -7,7 +7,7 @@ icon: "🧾"
 
 > **Skill target**: This Skill is invoked by **OpenClaw Agents**, not by end users directly. The non-standard frontmatter keys (`display_name`, `icon`) are OpenClaw runtime extensions — they are **not** part of the Anthropic Skill spec and do nothing in a plain Claude Code / Claude.ai context. The agent-facing contract — exit codes, `REMEDIATION:` stderr lines, `missing.json` schema v1.0 — is documented in § Exit Codes and § Loop Playbook below.
 
-# Gmail Invoice Downloader (v5.11)
+# Gmail Invoice Downloader (v5.11.1)
 
 搜索 Gmail 中用户指定日期范围内的发票/收据/水单/行程单，用 LLM OCR 提取销售方/日期/金额，按 P1 remark / P2 日期+金额 / P3 同日兜底 三层规则配对酒店水单↔住宿发票、按金额 0.01 容差配对网约车发票↔行程单，输出 `下载报告.md` + `发票汇总.csv` + `发票打包_YYYYMMDD-HHMMSS.zip`。
 
@@ -502,9 +502,9 @@ JSON 摘要：
       "remark_from_invoice": "HT20260410",
       "hint": "发票 remark=HT20260410 未在任何水单的 confirmationNo 中出现",
       "search_suggestion": {
-        "query": "水单 OR folio OR \"Guest Folio\" 希尔顿",
-        "date_range_start": "2026/04/08",
-        "date_range_end": "2026/04/12",
+        "query": "水单 OR folio OR \"Guest Folio\" OR 账单 OR 电子账单 希尔顿",
+        "date_range_start": "2026/04/08",   // 入住日(checkInDate) - 2；无则开票日 - 2
+        "date_range_end": "2026/04/13",     // 恒为明天（before: 开区间，水单可迟至退房后 3-14 天）
         "priority": "high"
       }
     }
