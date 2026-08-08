@@ -527,7 +527,10 @@ def download_link(entry, pdfs_dir, log, known_paths=None):
     jar = out + ".cookies"
 
     def _curl(replay_cookie):
-        cmd = ["curl", "-sL", "--max-time", "60", "-A", _MOBILE_UA,
+        # -sS (not bare -s): keep progress quiet but let curl print the
+        # error to stderr — a bare -s left `reason: "curl failed: "` blank
+        # and undiagnosable in step4_downloaded.json.
+        cmd = ["curl", "-sSL", "--max-time", "60", "-A", _MOBILE_UA,
                "-c", jar]
         if replay_cookie:
             cmd += ["-b", jar, "-H", "Referer: https://pis.baiwang.com/"]
@@ -535,6 +538,12 @@ def download_link(entry, pdfs_dir, log, known_paths=None):
         return subprocess.run(cmd, capture_output=True, text=True)
 
     r = _curl(replay_cookie=False)
+    if r.returncode != 0:
+        # Process-level failure (DNS/connect/timeout) — often transient
+        # (chinatax drops foreign/VPN exit IPs, verified 2026-08-08).
+        # One retry after a short pause before giving up.
+        time.sleep(2)
+        r = _curl(replay_cookie=False)
     if r.returncode != 0:
         try:
             os.remove(jar)

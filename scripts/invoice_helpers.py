@@ -2,6 +2,7 @@
 invoice_helpers.py — Bundled helper functions for gmail-invoice-downloader skill.
 Pre-loaded into run_python namespace when the skill is active.
 """
+import html as _html
 import re
 import os
 import base64
@@ -69,10 +70,23 @@ def extract_pdfs_from_zip(zip_path, extract_dir):
 
 # ─── URL Extraction ──────────────────────────────────────────────────
 
+def _decode_html_entities(body):
+    """Decode &amp; / &#38; etc. before URL extraction.
+
+    Forwarded emails (Gmail re-encodes & as &amp; when forwarding) and some
+    platforms' original HTML (易开开 kpbyd.com) HTML-encode & inside URLs.
+    The chinatax download API returns HTTP 400 for &amp;-polluted query
+    strings (verified 2026-08-08), and extract_fpyun_url's literal `&type=1`
+    pattern silently misses `&amp;type=1`. Every extractor decodes first so
+    the URLs it returns are directly fetchable."""
+    return _html.unescape(body)
+
+
 def extract_real_urls(html):
     """Extract URLs from both href attributes AND <a> tag display text.
     Critical because email tracking platforms wrap real URLs in expiring redirects,
     but the display text often contains the actual download URL."""
+    html = _decode_html_entities(html)
     urls = set()
     # 1. href values
     for href in re.findall(r'href="([^"]+)"', html):
@@ -92,6 +106,7 @@ def extract_real_urls(html):
 def extract_fapiao_com_url(body):
     """Extract fapiao.com PDF download URL from email body.
     The request= token is 100+ chars — use permissive regex to avoid truncation."""
+    body = _decode_html_entities(body)
     urls = re.findall(r'https://www\.fapiao\.com/dzfp-web/pdf/download\?request=[^\s"<>]+', body)
     if urls:
         return urls[0].rstrip('"\'>')
@@ -116,6 +131,7 @@ def extract_baiwang_download_url(body):
            call sapi/invoice/issue-scan/get-detail.do → extract `data.invoiceSimpleVo.url`.
     Returns None when no pattern matches.
     """
+    body = _decode_html_entities(body)
     # Template 1: pis.baiwang.com preview
     params = re.findall(
         r'https?://pis\.baiwang\.com/smkp-vue/previewInvoiceAllEle\?param=([A-Fa-f0-9]+)', body
@@ -418,6 +434,7 @@ def extract_invoice_date_from_body(body):
 def extract_xforceplus_pdf_url(body):
     """Extract xforceplus short URL labeled as PDF from email body.
     Emails list 3 links: PDF, XML, OFD — we must pick the one labeled PDF."""
+    body = _decode_html_entities(body)
     # Match pattern: 发票下载地址(PDF)：https://s.xforceplus.com/XXXXX
     match = re.search(r'(?:PDF|pdf)[\uff09)]*[\uff1a:]?\s*(https://s\.xforceplus\.com/\w+)', body)
     if match:
@@ -444,6 +461,7 @@ def extract_nuonuo_short_url(body):
     before the real short link in Nuonuo's HTML) wins at urls[0] and
     downstream resolution fails.
     """
+    body = _decode_html_entities(body)
     urls = re.findall(r'https?://nnfp\.jss\.com\.cn/[\w\-=]+', body)
     EXCLUDED = ('/allow', '/invoice', '/scan', '/sapi', '/scan-invoice')
     # Match exact path or path followed by '/'; preserves prefix-collisions
@@ -514,6 +532,7 @@ def extract_gdbwjf_url(body):
 
     Returns the PDF URL or None.
     """
+    body = _decode_html_entities(body)
     pattern = r'https://dppt\.[a-z]+\.chinatax\.gov\.cn[^\s<>"\']+'
     urls = re.findall(pattern, body)
     # 1) Prefer a direct PDF URL
@@ -535,6 +554,7 @@ def extract_gdbwjf_url(body):
 
 def extract_bwjf_short_url(body):
     """Find 云票 short link. Returns marker for two-step resolution."""
+    body = _decode_html_entities(body)
     urls = re.findall(r'https?://fp\.bwjf\.cn/u/[\w\-]+', body)
     if urls:
         return f"BWJF_SHORT:{urls[0]}"
@@ -581,6 +601,7 @@ def extract_jincai_url(body):
     """Extract 金财数科 (jcsk100) PDF URL.
     Pattern ends with `_pdf` (not `_ofd` or `_xml`).
     """
+    body = _decode_html_entities(body)
     urls = re.findall(r'https://roc\.jcsk100\.com/external/d/a/[^\s<>"\']+', body)
     for u in urls:
         if u.endswith('_pdf'):
@@ -600,6 +621,7 @@ def extract_fpyun_url(body):
       https://sdapi.fpyun.com.cn/invoice/qd/download/getInvoiceFile?fptqm={取票码}&type=1
     type=1 is PDF format. No redirect resolution needed — direct GET returns PDF bytes.
     """
+    body = _decode_html_entities(body)
     # Match the download URL with type=1 (PDF) specifically
     urls = re.findall(
         r'https?://sdapi\.fpyun\.com\.cn/invoice/qd/download/getInvoiceFile\?fptqm=[\w]+&type=1',
@@ -612,6 +634,7 @@ def extract_fpyun_url(body):
 
 def extract_keruyun_short_url(body):
     """Find 阿里克如云 short link. Returns marker for single-step 302 resolution."""
+    body = _decode_html_entities(body)
     urls = re.findall(r'https?://invoice\.keruyun\.com/s/\w+', body)
     if urls:
         return f"KERUYUN_SHORT:{urls[0]}"

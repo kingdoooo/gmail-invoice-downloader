@@ -17,7 +17,7 @@ emails, or third-party platforms. The download pattern is the stable signal.
 - [xforceplus 平台](#xforceplus-平台-tim-hortons-and-others) — Tim Hortons and others
 - [诺诺网 (Nuonuo)](#诺诺网-nuonuo) — SPA + hidden API pattern
 - [云票 (bwjf.cn)](#云票-bwjfcn) — `pdfUrl=` query param in redirect
-- [百旺金穗云 (广东税务局)](#百旺金穗云-广东税务局) — direct PDF with `Wjgs=PDF`
+- [chinatax 省税务局平台](#chinatax-省税务局平台-百旺金穗云智云发票易开开票点点) — 百旺金穗云/智云/易开开/票点点, direct PDF with `Wjgs=PDF`
 - [滴滴出行 (Didi)](#滴滴出行-didi) — electronic invoice + trip receipt pairing
 - [12306 (火车票/行程报销单)](#12306-火车票行程报销单) — payment notifications filtered out; real tickets via 12306.cn
 - [中国移动 (China Mobile)](#中国移动-china-mobile--话费发票) — 话费发票
@@ -276,23 +276,28 @@ safe_url = urlunparse((p.scheme, p.netloc, p.path, p.params, new_query, p.fragme
 
 ---
 
-## 百旺金穗云 (广东税务局)
+## chinatax 省税务局平台 (百旺金穗云/智云发票/易开开/票点点)
 
-### Sender
+### Senders (all deliver via the same provincial tax-bureau URL pattern)
 
-`gdbwjf.dzfp@gdfapiao.com`
+| 平台 | Sender | 省份 (dppt.{province}) |
+|------|--------|------|
+| 百旺金穗云 | `gdbwjf.dzfp@gdfapiao.com` | guangdong |
+| 智云发票 | `newtimeaisd@email.newtimeai.com` | jiangsu / beijing |
+| 易开开 | `dzp@fp.kpbyd.com` | jiangsu |
+| 票点点 | `invoice@mail.sf-epiaotong.com` | jiangsu |
 
 ### Pattern
 
 Body contains three direct download URLs (no short link, no 302 chain!):
 
 ```
-https://dppt.guangdong.chinatax.gov.cn:8443/kpfw/fpjfzz/v1/exportDzfpwjEwm?Wjgs=PDF&Jym=E4AB&Fphm=25442000000673831496&Kprq=20251031093346&Czsj=1761874431758
-https://dppt.guangdong.chinatax.gov.cn:8443/kpfw/fpjfzz/v1/exportDzfpwjEwm?Wjgs=OFD&...
-https://dppt.guangdong.chinatax.gov.cn:8443/kpfw/fpjfzz/v1/exportDzfpwjEwm?Wjgs=XML&...
+https://dppt.{province}.chinatax.gov.cn:8443/kpfw/fpjfzz/v1/exportDzfpwjEwm?Wjgs=PDF&Jym=E4AB&Fphm=25442000000673831496&Kprq=20251031093346&Czsj=1761874431758
+https://dppt.{province}.chinatax.gov.cn:8443/kpfw/fpjfzz/v1/exportDzfpwjEwm?Wjgs=OFD&...
+https://dppt.{province}.chinatax.gov.cn:8443/kpfw/fpjfzz/v1/exportDzfpwjEwm?Wjgs=XML&...
 ```
 
-`Wjgs=PDF` → 文件格式=PDF。Pick that URL, `curl -sL` it directly.
+`Wjgs=PDF` → 文件格式=PDF。Pick that URL, `curl -sSL` it directly.
 
 ### ⚠️ Must preserve all query parameters
 
@@ -305,10 +310,35 @@ The URL requires `Jym` (verification code), `Fphm` (invoice number), `Kprq`
 
 Helper: `extract_gdbwjf_url(body)` — simple regex, no two-step resolution needed.
 
-### Note: hosted on 广东省税务局 official domain
+### ⚠️ HTML entities break the query string (HTTP 400)
 
-`dppt.guangdong.chinatax.gov.cn:8443` is a government tax platform. URLs are
-stable and don't seem to expire quickly.
+Forwarded emails (Gmail re-encodes `&` as `&amp;` on forward) and some
+platforms' original HTML (易开开) entity-encode the URL. The API returns
+**HTTP 400** for `&amp;`-polluted query strings — verified 2026-08-08:
+same URL with `&amp;` → 400; decoded → 200 + valid PDF.
+`extract_gdbwjf_url` html-unescapes the body first (gmail ≥ v5.11.2,
+outlook ≥ v3.0.1), so extracted URLs are directly fetchable.
+
+### ⚠️ Foreign/VPN exit IPs are blocked (province-dependent)
+
+A/B measured 2026-08-08 with the same invoice URL:
+
+| Route | jiangsu | guangdong |
+|-------|---------|-----------|
+| 国内直连 (浙江联通) | 6/6 OK, ~0.7s | OK, 0.5s |
+| VPN 境外出口 (Amazon 新加坡) | **6/6 connect timeout (curl exit 28)** | OK but 12x slower (~6s) |
+
+Other platforms over the foreign exit: 百望云/诺诺 reachable but 6-40x
+slower; fapiao.com at the timeout edge. **Agent guidance**: when chinatax
+downloads fail repeatedly with `curl failed` (exit 28 / connect timeout),
+tell the user "疑似 VPN 境外出口被税务局阻断，请断开 VPN 后重跑". URLs
+are long-lived (a 5-week-old URL still downloaded fine), so retrying
+after a network switch is safe.
+
+### Note: hosted on official chinatax domains
+
+`dppt.{province}.chinatax.gov.cn:8443` are government tax platforms. URLs
+are stable and don't seem to expire quickly (5+ weeks verified).
 
 ---
 
@@ -697,6 +727,9 @@ Order in `classify_email`:
 | `invoice@info.nuonuo.com` | 诺诺网 | Short link → 302 chain → API call → PDF URL |
 | `fapiao@yjts.bwjf.cn` | 云票 (bwjf) | Short link → 302 → pdfUrl query param → re-encode |
 | `gdbwjf.dzfp@gdfapiao.com` | 百旺金穗云 (广东税务) | Direct PDF URL in body, `Wjgs=PDF` |
+| `newtimeaisd@email.newtimeai.com` | 智云发票 (江苏/北京税务) | Direct PDF URL in body, `Wjgs=PDF` |
+| `dzp@fp.kpbyd.com` | 易开开 (江苏税务) | Direct PDF URL in body (HTML-entity encoded), `Wjgs=PDF` |
+| `invoice@mail.sf-epiaotong.com` | 票点点 (江苏税务) | Direct PDF URL in body, `Wjgs=PDF` |
 | `Invoice@store.timschina.com` | xforceplus | Labeled link in body |
 | `didifapiao@mailgate.xiaojukeji.com` | 滴滴 | PDF attachment (invoice + trip receipt) |
 | `10086@139.com` | 中国移动 | ZIP with PDF + OFD |

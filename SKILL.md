@@ -7,7 +7,7 @@ icon: "🧾"
 
 > **Skill target**: This Skill is invoked by **OpenClaw Agents**, not by end users directly. The non-standard frontmatter keys (`display_name`, `icon`) are OpenClaw runtime extensions — they are **not** part of the Anthropic Skill spec and do nothing in a plain Claude Code / Claude.ai context. The agent-facing contract — exit codes, `REMEDIATION:` stderr lines, `missing.json` schema v1.0 — is documented in § Exit Codes and § Loop Playbook below.
 
-# Gmail Invoice Downloader (v5.11.1)
+# Gmail Invoice Downloader (v5.11.2)
 
 搜索 Gmail 中用户指定日期范围内的发票/收据/水单/行程单，用 LLM OCR 提取销售方/日期/金额，按 P1 remark / P2 日期+金额 / P3 同日兜底 三层规则配对酒店水单↔住宿发票、按金额 0.01 容差配对网约车发票↔行程单，输出 `下载报告.md` + `发票汇总.csv` + `发票打包_YYYYMMDD-HHMMSS.zip`。
 
@@ -932,6 +932,12 @@ for folio in hotel_folios:
 实证：2026-01-06 一天出现 3 张茵赫餐饮发票，销售方分别是 **无锡茵赫**、**杭州茵赫**、**苏州茵赫**。显然不是 0106 当天吃的，是前几天就餐积累后 0106 统一开票。
 
 所以餐饮发票永远不自动关联酒店入住，独立列出让用户人工认领。
+
+### 🟢 chinatax 境外 IP 阻断 + HTML 实体双坑 (v5.11.2)
+
+2026-08-08 A/B 实测（同一发票 URL）：江苏税务局 `dppt.jiangsu.chinatax.gov.cn` 对境外/VPN 出口 IP **确定性拒连**（Amazon 新加坡出口 6/6 connect timeout，curl exit 28）；国内直连 6/6 正常 ~0.7s。广东能通但慢 12 倍。批次中 chinatax 下载连续 `curl failed` 时提示用户断开 VPN 重跑；URL 长期有效（5 周+实测），重试无过期风险。
+
+叠加坑：**转发邮件**会把 URL 里的 `&` 重编码为 `&amp;`（Gmail 转发行为），部分平台（易开开）原始 HTML 也这样。chinatax API 对 `&amp;` 污染的 query string 返回 HTTP 400。所有 URL extractor 已统一先 `html.unescape`（`_decode_html_entities`，v5.11.2）。详见 `references/platforms.md` chinatax 章节。
 
 ### 🟢 PDF 头字节校验不可省
 
